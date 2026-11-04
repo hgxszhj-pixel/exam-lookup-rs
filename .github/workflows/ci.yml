@@ -1,0 +1,97 @@
+name: CI
+
+# 2026-11-04 审计 P2-6:仓库此前**没有任何 workflow** —— fmt / clippy / test
+# 三道门禁从没在 CI 上跑过,`docs/reports/R-PERF.md` 里写的
+# 「Perf 预算超过即触发 CI failure」是一句**指向不存在的 CI 的话**。
+#
+# 本 workflow 的分工(按 crate 拆,原因是系统依赖):
+#   engine  (ubuntu) —— exam-engine + exam-cli:纯 Rust,无系统依赖,门禁主力
+#   app     (macos)  —— exam-app:Dioxus desktop,Linux 上要 webkit2gtk 一堆 apt 包,
+#                        放 macOS 原生构建(零系统依赖,不用赌 apt 名字对不对)
+#   perf    (ubuntu) —— perf 预算门禁(阈值在 crates/exam-engine/src/perf_budget.rs)
+#
+# **parity 门禁(`scripts/dump_parity.sh`)故意不在 CI 里** —— 它要外部 Python 仓库
+# `~/x_videos-dowloads/exam-lookup`,CI runner 上没有。它仍然是手工门禁。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  engine:
+    name: engine (fmt + clippy + test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 版本锁在 rust-toolchain.toml 旁边 —— rustfmt 版本漂移会让 fmt 门禁
+      # 在无关 PR 上变红,那比没有门禁更坏。
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --locked -p exam-engine -p exam-cli --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --locked -p exam-engine -p exam-cli
+
+  app:
+    name: app (dioxus desktop)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: clippy
+        run: cargo clippy --locked -p exam-app --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --locked -p exam-app
+
+  perf:
+    name: perf gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      # 阈值来自 docs/reports/R-PERF.md,代码在 crates/exam-engine/src/perf_budget.rs。
+      # `--sample-size 10` 只影响 divan 自己的报表;**门禁自己的 21 次采样不受影响**
+      # (见 perf_budget.rs / benches/perf.rs 的 measure_ms)。
+      #
+      # EXAM_PERF_BUDGET_SCALE=3:共享 runner 比开发机慢,统一放宽 3 倍。
+      # 非法值会退回 1.0(见 parse_scale)—— 缩放坏了不会让门禁失效。
+      - name: perf budget gate
+        run: cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
+        env:
+          EXAM_PERF_BUDGET_SCALE: "3"
