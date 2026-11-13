@@ -72,3 +72,49 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 // `anyhow::Error` 已经 blanket impl<E: StdError> From<E>,所以无需手写 impl。
 // 注意:不要手写 `impl From<EngineError> for anyhow::Error { anyhow::anyhow!("{}", e) }`,
 // 那种写法会 strip 掉 typed error,导致 downcast_ref::<EngineError>() 永远返回 None。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    /// 假的"类型化错误",用来模拟 `rusqlite::Error` 这类可 downcast 的错误。
+    #[derive(Debug, thiserror::Error)]
+    #[error("sqlite failure: {0}")]
+    struct FakeSqliteError(String);
+
+    /// T4a / R-016 P2-7:`EngineError::other` 必须保住类型化错误。
+    ///
+    /// 缺陷(`error.rs:35`):`Other(String)` 只存一个字符串。
+    /// 调用点(`index.rs:79` 等)习惯写成 `EngineError::other(e.to_string())`,
+    /// 于是 **SQLite 错误的类型信息被彻底摧毁**:
+    /// - `downcast_ref::<rusqlite::Error>()` 永远返回 `None`;
+    /// - `Error::source()` 也返回 `None`(该变体没有 `#[source]` 字段);
+    /// - 错误只剩一句文本,调用方无法按类型分支处理。
+    ///
+    /// `error.rs` 末尾的注释已经写明了正确做法(anyhow 的 blanket impl 不该被手写覆盖),
+    /// 但 `EngineError` 自己没有提供"保留类型"的通道。
+    ///
+    /// 本测试断言:`other()` 造出来的错误必须仍然带着原始类型化错误作为 `source`,
+    /// 使得 `downcast_ref` 能把它找回来。
+    #[test]
+    #[ignore = "R-016 P2-7 item 5: EngineError::other(String) 压平类型化错误 → downcast_ref 永远失败;见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn engine_error_other_keeps_typed_source_so_downcast_can_recover_it() {
+        // 复现 `index.rs:79` 的压平:类型化错误 → to_string() → other()
+        let err =
+            EngineError::other(FakeSqliteError("no such table: cache_meta".into()).to_string());
+
+        assert!(
+            err.source().is_some(),
+            "EngineError::other() 必须把原始类型化错误保留为 `source`,\
+             否则 SQLite 错误类型被摧毁,`downcast_ref::<FakeSqliteError>()` 永远返回 None \
+             (现状:EngineError::Other(String) 没有任何 source)"
+        );
+
+        let src = err.source().expect("checked above");
+        assert!(
+            src.downcast_ref::<FakeSqliteError>().is_some(),
+            "source 必须能 downcast 回原始错误类型"
+        );
+    }
+}

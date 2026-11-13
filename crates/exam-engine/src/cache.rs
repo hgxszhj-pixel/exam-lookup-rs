@@ -286,6 +286,17 @@ impl CacheStore {
 }
 
 #[cfg(test)]
+impl CacheStore {
+    /// 测试专用:把 cache schema 删掉,让后续 `get` / `upsert` 返回 `Err`。
+    ///
+    /// 用来模拟真实场景里的 DB 读错误(文件损坏 / 磁盘满 / 权限变更)。
+    /// 只在 `cfg(test)` 下存在,不影响发布产物。
+    pub fn break_schema_for_test(&self) {
+        let _ = self.conn.execute_batch("DROP TABLE IF EXISTS cache_meta");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -563,5 +574,110 @@ mod tests {
             assert!(store.get(&format!("k{i}")).unwrap().is_some());
         }
         assert_eq!(store.list().unwrap().len(), 50);
+    }
+
+    // ================ T4a:钉住 R-016 P2-7 的已知未修缺陷 ================
+    //
+    // 下面两条测试**当前是红的**(故意)。它们钉住 `docs/reports/R-016-code-audit-2026-11-04.md`
+    // §P2-7 里记录的 cache 侧缺陷,防止缺陷"换了个形状"继续潜伏。
+    // 详见 `docs/reports/R-021-engine-known-defects-pinned.md`。
+
+    /// T4a / R-016 P2-7:`should_refresh` 必须尊重 `Interval` 参数。
+    ///
+    /// 缺陷(`cache.rs:96`):`should_refresh(entry, _interval, now)` 把参数命名成
+    /// `_interval` 并**完全忽略** —— 判定只看 entry 自己存的 `ttl_secs`。
+    /// `ttl_secs` 是 scheduler **写入那一刻**从 `interval.as_secs()` 抄下来的快照,
+    /// 所以把 source 的 interval 档位调快/调慢,对**存量** cache 行毫无影响。
+    ///
+    /// 本测试用一条自洽的存量行(`ttl_secs = 3600`,`age = 100s` → 按存储语义是 Fresh),
+    /// 断言换 interval 档位必须改变刷新判定:
+    /// - `Interval::Test`(1s):age 已经 100s ≥ 1s → **该刷新**
+    /// - `Interval::Slow`(3600s):age 100s < 3600s → **不该刷新**
+    ///
+    /// 修复前:两个档位返回**完全相同**的结果(都是 false,因为只比 `ttl_secs=3600`)。
+    #[test]
+    #[ignore = "R-016 P2-7 item 1: should_refresh 忽略 _interval 参数(cache.rs:96);见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn should_refresh_honours_interval_tier_not_only_stored_ttl() {
+        // 存量行:写入时 source 是 Slow 档(ttl=3600),100 秒前抓取。
+        // age=100 < ttl=3600 → status=Fresh,行本身自洽。
+        let e = CacheEntry {
+            source_id: "x".into(),
+            fetched_at: 0,
+            ttl_secs: 3600,
+            status: CacheStatus::Fresh,
+            banks: 0,
+            questions: 0,
+            notes: None,
+        };
+        let now = 100; // age = 100s
+
+        let due_when_fast = should_refresh(Some(&e), Interval::Test, now);
+        let due_when_slow = should_refresh(Some(&e), Interval::Slow, now);
+
+        assert!(
+            due_when_fast && !due_when_slow,
+            "同一份存量 cache 行,换 source 的 Interval 档位必须改变刷新判定 \
+             (Test=1s → age 100s 已超期,应刷新;Slow=3600s → 未超期,不该刷新)。\
+             实际:Test → due_when_fast={due_when_fast},Slow → due_when_slow={due_when_slow} \
+             —— 两档结果相同,说明 `should_refresh` 把 `_interval` 参数忽略了"
+        );
+    }
+
+    /// T4a / R-016 P2-7:损坏行里的负 TTL 不得被读成 `u64::MAX`。
+    ///
+    /// 缺陷链:
+    /// 1. `cache.rs:155` `row_to_entry`: `let ttl_secs: u64 = row.get::<_, i64>(2)? as u64;`
+    ///    —— DB 里的 `-1` 被 `as u64` 变成 `18446744073709551615`(`u64::MAX`)。
+    /// 2. `cache.rs:101` `should_refresh`: `e.age_secs(now) >= e.ttl_secs as i64`
+    ///    —— `u64::MAX as i64` 又变回 `-1` → `age >= -1` **恒真**。
+    /// 3. 同时 `compute_status` 拿 `u64::MAX` 当 ttl → `age < u64::MAX` → 状态算成 `Fresh`。
+    ///
+    /// 结果:这条行"看起来是 Fresh",却**每个 tick 都要重载** → 永久刷新风暴。
+    ///
+    /// 本测试直接把 DB 行改成 `ttl_secs = -1`(模拟损坏行),然后断言:
+    /// (a) 症状 —— `should_refresh` 不得恒为 true;
+    /// (b) 机理 —— 读出来的 `ttl_secs` 不得是 `u64::MAX`。
+    #[test]
+    #[ignore = "R-016 P2-7 item 2: 负 TTL 经 `as u64` 变 u64::MAX(cache.rs:155)→ 永久刷新风暴;见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn negative_ttl_row_does_not_become_u64_max_refresh_interval() {
+        let store = CacheStore::open_in_memory().unwrap();
+        let now = now_secs();
+        store
+            .upsert(&CacheEntry {
+                source_id: "corrupt".into(),
+                fetched_at: now,
+                ttl_secs: 3600,
+                status: CacheStatus::Fresh,
+                banks: 1,
+                questions: 1,
+                notes: None,
+            })
+            .unwrap();
+
+        // 模拟损坏行:ttl_secs 被写成负数
+        store
+            .conn
+            .execute(
+                "UPDATE cache_meta SET ttl_secs = -1 WHERE source_id = 'corrupt'",
+                [],
+            )
+            .unwrap();
+
+        let entry = store.get("corrupt").unwrap().expect("entry must exist");
+
+        // (a) 症状:不得恒为"该刷新"
+        assert!(
+            !should_refresh(Some(&entry), Interval::Slow, now),
+            "损坏行(负 TTL)让 `should_refresh` 恒为 true → 永久刷新风暴。\
+             实际读到的 ttl_secs = {}",
+            entry.ttl_secs
+        );
+
+        // (b) 机理:负 TTL 不得被 `as u64` 读成 u64::MAX
+        assert_ne!(
+            entry.ttl_secs,
+            u64::MAX,
+            "cache.rs:155 `row.get::<_, i64>(2)? as u64` 把 DB 里的负 TTL 读成了 u64::MAX"
+        );
     }
 }
