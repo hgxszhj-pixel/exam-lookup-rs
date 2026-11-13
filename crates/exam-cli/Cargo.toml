@@ -20,3 +20,9 @@ clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 rusqlite.workspace = true
+
+[dev-dependencies]
+# 集成测试的 fixture 用 `tempfile::tempdir()` 建 hermetic 的 data_root。
+# 版本与 exam-engine 的 dev-dep 同一份(workspace 内已锁定 3.27.0),
+# 不引入新的 crate —— `cargo test --locked` 仍可用。
+tempfile = "3"
