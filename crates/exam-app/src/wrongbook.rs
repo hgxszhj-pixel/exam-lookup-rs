@@ -13,10 +13,10 @@
 //!   写入前会再查一次 —— 万一文件在加载之后损坏,也不会被覆盖抹掉。
 
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+use crate::atomic_write::write_atomic;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WrongEntry {
@@ -211,7 +211,7 @@ impl WrongBookStore {
     pub fn export_to(&self, path: &std::path::Path) -> Result<(), String> {
         let g = self.inner.read().map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(&*g).map_err(|e| e.to_string())?;
-        write_atomic(path, &json).map_err(|e| e.to_string())
+        write_atomic(path, json.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// 把 `next` 落盘。`op` 只进错误信息,方便定位是哪个操作没持久化。
@@ -318,73 +318,7 @@ fn write_book_atomic(path: &Path, content: &str) -> std::io::Result<()> {
             }
         }
     }
-    write_atomic(path, content)
-}
-
-/// 原子写:同目录临时文件 → `fsync` → `rename` 覆盖目标。
-///
-/// `rename` 在同一文件系统内是原子操作(POSIX 与 Windows 都成立),
-/// 所以读方只会看到「旧内容」或「新内容」,**永远不会看到半截文件**。
-/// 这正是 `std::fs::write`(先截断再重写)做不到的 —— 后者一旦进程在
-/// 写一半时被杀,目标文件就停在截断状态。
-fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("路径没有文件名"))?;
-    let tmp = dir.join(format!(
-        ".{}.tmp-{}",
-        name.to_string_lossy(),
-        unique_suffix()
-    ));
-
-    let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?; // 内容先落盘,再做目录项替换
-        drop(f); // Windows:rename 前必须先关句柄
-        std::fs::rename(&tmp, path)?; // 原子替换
-        Ok(())
-    })();
-
-    match result {
-        Ok(()) => {
-            // 目录项本身也要落盘,否则断电可能丢掉这次替换
-            // (只影响断电场景,失败不影响正确性,忽略即可)。
-            #[cfg(unix)]
-            if let Ok(dirf) = std::fs::File::open(&dir) {
-                let _ = dirf.sync_all();
-            }
-            Ok(())
-        }
-        Err(e) => {
-            // 失败清理:不留半截临时文件
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
-
-/// 临时文件名的唯一后缀:pid + 纳秒 + 进程内序号。
-fn unique_suffix() -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{}-{nanos}-{seq}", std::process::id())
+    write_atomic(path, content.as_bytes())
 }
 
 fn wrong_book_path() -> PathBuf {
@@ -418,47 +352,9 @@ mod tests {
     /// 截断的 JSON —— 模拟「写一半进程被杀」。
     const TRUNCATED: &str = "{\"entries\":[{\"question_id\":\"q1\",\"src\":\"s\",\"quest";
 
-    #[test]
-    fn write_atomic_creates_missing_parent_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a").join("b").join("wrong.json");
-        write_atomic(&path, "content").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "content");
-    }
-
-    #[test]
-    fn write_atomic_leaves_no_temp_file_behind() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("wrong.json");
-        write_atomic(&path, "content").unwrap();
-        let names: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, vec!["wrong.json".to_string()]);
-    }
-
     /// 原子写的核心性质:写入**换掉目录项**,而不是原地截断重写。
     /// 原地截断(旧实现)在写一半被杀时会留下半截文件;换目录项则不会。
     #[cfg(unix)]
-    #[test]
-    fn write_atomic_replaces_target_instead_of_truncating_in_place() {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("wrong.json");
-        std::fs::write(&path, "OLD CONTENT").unwrap();
-        let before = std::fs::metadata(&path).unwrap().ino();
-
-        write_atomic(&path, "NEW CONTENT").unwrap();
-
-        let after = std::fs::metadata(&path).unwrap().ino();
-        assert_ne!(
-            before, after,
-            "写入必须通过 rename 换掉目录项,而不是原地截断重写"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "NEW CONTENT");
-    }
-
     #[test]
     fn intact_wrong_book_is_not_treated_as_corrupt() {
         let dir = tempfile::tempdir().unwrap();

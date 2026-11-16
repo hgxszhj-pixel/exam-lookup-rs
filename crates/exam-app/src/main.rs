@@ -1,6 +1,7 @@
 //! exam-app:Dioxus 0.7.9 desktop GUI(Phase E)。
 
 mod app;
+mod atomic_write;
 mod router;
 mod state;
 mod ui;

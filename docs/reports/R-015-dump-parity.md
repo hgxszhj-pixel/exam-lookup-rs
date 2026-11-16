@@ -79,6 +79,12 @@ Python `dump_banks.py` 只 `glob('banks/*.json')`,**不读** `crawl_cards/` 目�
 ## 结论
 
 ✅ **parity 通过(差异 ≤ 1% 阈值,实际 0.00%)** —— 2026-11-04 用**题目级判据**复验。
+
+> **2026-11-16 补注(T1 之后)**:上面的「≤ 1%」是**当时**的阈值。
+> T1 把 parity 门禁修到"能红"之后,`scripts/dump_parity.sh` 的默认阈值已改成
+> `PARITY_THRESHOLD=0.0`(**零容忍**:分母为 0 时判红,不再出现上面那段
+> "0 / ~0 (0.00%)" 的假绿)。要容忍差异时用 `PARITY_THRESHOLD=1.0` 显式覆盖。
+> 判据本身的规则见 `docs/reports/R-017-parity-gate-self-bootstrap.md`。
 - **1768 题**逐题一致(Python `json_banks` 17 banks ↔ Rust `json_banks` 17 banks)
 - 唯一差异是 Rust 多了 `crawl_cards` 这个 source key(5 个 bank / 0 题 / 1278 cards)
 - 门禁自测证明它**能变红**(变异 0.5% / 2% / 50% / 单侧全缺 / 双侧皆空 全部判红)

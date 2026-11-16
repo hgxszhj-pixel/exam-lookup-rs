@@ -248,9 +248,17 @@ impl AppState {
         let db_path = settings.db_path.clone();
         let db: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
         // 父目录可能还不存在(首次运行 + 默认路径在应用数据目录里)→ 先建出来。
+        // 建不出来**不静默**:紧接着的 DB open 会失败,那条路径已经会写 DbStatus::Error;
+        // 这里再报一次,免得"建目录失败"这件事本身被吞掉。
         if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    tracing::warn!(
+                        path = %parent.display(),
+                        error = %e,
+                        "创建 DB 父目录失败(后续打开 DB 也会失败)"
+                    );
+                }
             }
         }
         let status = match Connection::open(&db_path) {
@@ -354,24 +362,17 @@ impl AppState {
 
     /// 从 `data_root`(bank JSON + crawl 目录)重建索引到 `db_path`。
     ///
-    /// UI 入口 —— 错误转 `String`(保持既有调用面 `Err(e) => e` 不变)。
-    /// 内部逻辑见 [`AppState::rebuild_index_typed`](类型化错误)。
+    /// **错误是类型化的**(`RebuildError`):控制流(跳过 vs 失败)只允许依赖
+    /// [`RebuildError`] 的**变体**;文案只用于日志/展示。旧实现返回裸 `String`,
+    /// watcher 靠 `Err(e) if e == "已有重建正在进行"` 判别 ——
+    /// 改一次文案就静默改一次控制流(L8)。
     ///
     /// Phase H:SettingsPage "Rebuild now" 按钮 + 真实数据 E2E 入口。
     ///
     /// Phase M:用 `rebuild_lock.try_lock()` 防并发 — 用户点按钮 + watcher 线程 + bootstrap
     /// 同时只一个能跑。锁不上立即返 Err,UI 显示"重建中…"(而不是阻塞 UI 线程)。
-    pub fn rebuild_index(&self, data_root: &Path, db_path: &Path) -> Result<BuildStats, String> {
-        self.rebuild_index_typed(data_root, db_path)
-            .map_err(|e| e.to_string())
-    }
-
-    /// 重建索引 —— **类型化**错误版本。
-    ///
-    /// 控制流(跳过 vs 失败)只允许依赖 [`RebuildError`] 的**变体**;
-    /// 文案只用于日志/展示。旧实现返回裸 `String`,watcher 靠
     /// `Err(e) if e == "已有重建在进行"` 判别 —— 改一次文案就静默改一次控制流(L8)。
-    pub fn rebuild_index_typed(
+    pub fn rebuild_index(
         &self,
         data_root: &Path,
         db_path: &Path,
@@ -399,18 +400,27 @@ impl AppState {
         db_path: &Path,
     ) -> Result<BuildStats, RebuildError> {
         // 1. 一次性 build 到指定 db_path(独立连接,不影响 self.db)
-        let mut builder = IndexBuilder::open(db_path)
-            .map_err(|e| RebuildError::OpenIndexFailed(format!("{} ({e})", db_path.display())))?;
-        let stats = builder.rebuild(data_root).map_err(|e| {
-            RebuildError::RebuildFailed(format!("{e} (data_root={})", data_root.display()))
-        })?;
+        let mut builder =
+            IndexBuilder::open(db_path).map_err(|source| RebuildError::OpenIndexFailed {
+                path: db_path.to_path_buf(),
+                source,
+            })?;
+        let stats = builder
+            .rebuild(data_root)
+            .map_err(|e| RebuildError::RebuildFailed {
+                data_root: data_root.to_path_buf(),
+                source: e,
+            })?;
 
         // 2. 打开新的 readonly 连接 + 写回 self.db
         let new_conn = Connection::open_with_flags(
             db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
-        .map_err(|e| RebuildError::OpenReadonlyFailed(e.to_string()))?;
+        .map_err(|source| RebuildError::OpenReadonlyFailed {
+            path: db_path.to_path_buf(),
+            source,
+        })?;
 
         {
             let mut guard = self
@@ -544,35 +554,45 @@ impl AppState {
 ///
 /// 旧实现返回裸 `String`,watcher 靠 `Err(e) if e == "已有重建在进行"` 判别 ——
 /// 改一次文案就静默改一次控制流(要么把"跳过"变成"失败",要么反过来)。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum RebuildError {
     /// 已有重建正在进行(并发保护触发)。
     ///
     /// **单位变体**:不带文案 —— 没有可改的字面量,也就没有文案漂移。
+    #[error("已有重建正在进行")]
     RebuildInProgress,
     /// 打开索引文件失败。
-    OpenIndexFailed(String),
+    ///
+    /// source 是 `EngineError`(`IndexBuilder::open` 的错误类型),不是
+    /// `rusqlite::Error` —— 后者是**直接**用 `Connection::open` 那条路径的错误。
+    #[error("打开索引文件失败:{path}")]
+    OpenIndexFailed {
+        path: PathBuf,
+        #[source]
+        source: EngineError,
+    },
     /// 重建索引失败。
-    RebuildFailed(String),
+    #[error("重建索引失败(data_root={data_root}):{source}")]
+    RebuildFailed {
+        data_root: PathBuf,
+        #[source]
+        source: EngineError,
+    },
     /// 重建后打开只读连接失败。
-    OpenReadonlyFailed(String),
+    #[error("打开只读连接失败:{path}")]
+    OpenReadonlyFailed {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
     /// 内部锁中毒。
+    ///
+    /// **这个变体带不了 `#[source]`**:`PoisonError<T>` 的载荷是那个被污染的
+    /// `MutexGuard<Option<Connection>>` —— 它不是 `Send`,带不进要跨线程传播的
+    /// 错误类型;而且把整条 DB 连接锁在错误里也不是好主意。只留可读描述。
+    #[error("内部锁中毒:{0}")]
     LockPoisoned(String),
 }
-
-impl std::fmt::Display for RebuildError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RebuildInProgress => write!(f, "已有重建正在进行"),
-            Self::OpenIndexFailed(m) => write!(f, "打开索引文件失败:{m}"),
-            Self::RebuildFailed(m) => write!(f, "重建索引失败:{m}"),
-            Self::OpenReadonlyFailed(m) => write!(f, "重建后打开只读连接失败:{m}"),
-            Self::LockPoisoned(m) => write!(f, "锁状态异常:{m}"),
-        }
-    }
-}
-
-impl std::error::Error for RebuildError {}
 
 /// watcher 侧对一次重建结果的处置 —— **纯函数**,便于测试。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -592,7 +612,7 @@ pub enum RebuildOutcome {
 
 /// 把一次重建结果分类 —— **只依赖错误变体,不依赖文案**(L8)。
 ///
-/// 这是 watcher 的**唯一**决策点:生产端(`rebuild_index_typed`)只产类型化错误,
+/// 这是 watcher 的**唯一**决策点:生产端(`rebuild_index`)只产类型化错误,
 /// 消费端(这里)只匹配变体 ⇒ 两端不可能因为"改了个文案"而错位。
 pub fn classify_rebuild_result(r: Result<BuildStats, RebuildError>) -> RebuildOutcome {
     match r {
@@ -629,7 +649,7 @@ fn watcher_consumer_loop(
             Ok(_event) => {
                 // 重建 — 用 try_lock;锁不上(用户正在手动重建)skip,下次事件会再试。
                 // 决策只看**错误变体**(见 [`classify_rebuild_result`])。
-                match classify_rebuild_result(state.rebuild_index_typed(&data_root, &db_path)) {
+                match classify_rebuild_result(state.rebuild_index(&data_root, &db_path)) {
                     RebuildOutcome::Rebuilt {
                         banks,
                         questions,
@@ -739,7 +759,7 @@ fn save_settings_at(path: &Path, s: &AppSettings) -> Result<(), String> {
         auto_rebuild: s.auto_rebuild,
     };
     let json = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
-    write_file_atomic(path, json.as_bytes())
+    crate::atomic_write::write_atomic(path, json.as_bytes())
         .map_err(|e| format!("写入设置失败:{} ({e})", path.display()))
 }
 
@@ -747,26 +767,6 @@ fn save_settings_at(path: &Path, s: &AppSettings) -> Result<(), String> {
 ///
 /// 避免"写到一半崩了 → settings.json 截断 → 既读不出来、又被 `save_settings_at`
 /// 拒绝 → 用户再也存不了设置"的死锁。
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "settings.json".to_string());
-    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
-    std::fs::write(&tmp, bytes)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 struct RawSettings {
@@ -1171,11 +1171,16 @@ mod tests {
             classify_rebuild_result(Err(RebuildError::RebuildInProgress)),
             RebuildOutcome::Skipped
         );
-        // 冒名顶替者:文案与 `RebuildInProgress` 的 Display 完全一致,变体不同
-        let impostor = RebuildError::RebuildFailed("已有重建正在进行".into());
+        // 冒名顶替者:文案与 `RebuildInProgress` 的 Display 完全一致,变体不同。
+        // `RebuildError` 现在带 `#[source]`(不再是 Clone),所以用闭包造两份等价实例。
+        let impostor = || RebuildError::RebuildFailed {
+            data_root: PathBuf::from("/tmp/data-root"),
+            // 源错误的文案与 `RebuildInProgress` 一字不差 —— 但变体不同
+            source: EngineError::Other("已有重建正在进行".into()),
+        };
         assert_eq!(
-            classify_rebuild_result(Err(impostor.clone())),
-            RebuildOutcome::Failed(impostor.to_string()),
+            classify_rebuild_result(Err(impostor())),
+            RebuildOutcome::Failed(impostor().to_string()),
             "只有 RebuildInProgress 变体才跳过;文案相同不得改变控制流"
         );
     }
@@ -1187,7 +1192,7 @@ mod tests {
         let s = test_state(&dir);
         // 占住 rebuild_lock → 重建请求必须被判为"正在进行"
         let held = s.rebuild_lock.try_lock().expect("锁住");
-        let r = s.rebuild_index_typed(dir.path(), &dir.path().join("idx.db"));
+        let r = s.rebuild_index(dir.path(), &dir.path().join("idx.db"));
         assert!(
             matches!(&r, Err(RebuildError::RebuildInProgress)),
             "应判为重建中,实际:{r:?}"

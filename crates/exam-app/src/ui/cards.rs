@@ -7,7 +7,7 @@
 //! [`SearchExecutor`]。旧实现在 `oninput` 里同步查,每敲一键卡一次窗口。
 
 use crate::state::AppState;
-use crate::ui::ask::{DbStatusBanner, SearchExecutor};
+use crate::ui::common::{DbStatusBanner, SearchExecutor};
 use dioxus::prelude::*;
 
 #[component]

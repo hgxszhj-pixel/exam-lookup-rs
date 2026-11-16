@@ -225,7 +225,7 @@ pub fn SettingsPage() -> Element {
                                             "重建完成:banks={} questions={} cards={} errors={}",
                                             stats.banks, stats.questions, stats.cards, stats.errors
                                         ),
-                                        Err(e) => e,
+                                        Err(e) => e.to_string(),
                                     };
                                     let _ = tx.send(msg);
                                 }) {

@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod cards;
+pub mod common;
 pub mod practice;
 pub mod settings;
 pub mod shell;
