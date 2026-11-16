@@ -11,7 +11,7 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **173 passed** (engine 150 + app 23 + cli 0)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ **173 门禁真接线 +20**(2026-11-04) |
+| Tests | **176 passed** (engine 150 + app 26 + cli 0;engine 另有 6 项 `#[ignore]` = T4a 钉住的已知未修缺陷)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ **176 判题抽纯函数 +3(2026-11-13)** |
 | Lint | cargo clippy --workspace --all-targets -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace exit 0 |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |
@@ -31,8 +31,10 @@ I+++ notify watcher 模块 · J 首启动 UX + 快捷键 · K 三篇 doc ·
 **Q 2026-10-12 dump_parity.sh 实际生成 — 1760 Q 0.00% diff(R-015)**
 **R 2026-11-04 审计修复轮 — 9 项 P0/P1/P2 修复落地(P0-1/P0-2/P1-1/P1-2/P1-3/P1-4/P2-3/P2-7 + 文档对齐 P2-5)→ 153 tests**
 **S 2026-11-04 门禁真接线 — perf 预算门禁真断言 + CI workflow(fmt/clippy/test/perf)+ 仓库卫生 + RETURNING 回归修复 + GUI 手工烟测 → 173 tests**
+**T 2026-11-13 盲区狩猎轮(plan `docs/plans/2026-11-13-blind-spot-hunt.md`)— T4a engine 6 项已知缺陷钉成能红的测试(R-021)+ T5 练习页判题抽纯函数 + 表驱动测试(R-019)→ 176 tests**
 
-报表:`docs/reports/R-001..R-013` + `R-015` + **`R-016`(2026-11-04 全量代码审计,末尾附 GUI 手工烟测记录)**(**无 R-014**) + `R-COVERAGE.md` + `R-PERF.md` + `R-FINAL.md` + **`docs/plans/2026-10-12-audit-fix.md`** + **`docs/plans/2026-10-12-watcher-integration.md`**
+报表:`docs/reports/R-001..R-013` + `R-015` + **`R-016`(2026-11-04 全量代码审计,末尾附 GUI 手工烟测记录)** + `R-019`(练习页判题抽纯函数)+ `R-021`(engine 侧 6 项已知缺陷钉成能红的测试)+ `R-COVERAGE.md` + `R-PERF.md` + `R-FINAL.md` + `2026-11-13-lot-map-research-and-code-audit.md`(盲区审计)+ **`docs/plans/2026-10-12-audit-fix.md`** + **`docs/plans/2026-10-12-watcher-integration.md`** + **`docs/plans/2026-11-13-blind-spot-hunt.md`**
+编号缺口 `R-014` / `R-018` / `R-020` —— **从未存在过**(`git log --all --diff-filter=A -- 'docs/reports/R-014*'` 为空);按 `docs/agents/issue-tracker.md` 约定,报告 ID 三位递增、**不复用**
 设计:`docs/architecture.md` + `docs/port-from-python.md` + `docs/engine-design.md`
 
 ## 关键文件
@@ -58,7 +60,7 @@ docs/platform-training-docs.md        — 平台培训文档清单(人读);.json
 
 ## 2026-10-26 平台培训文档清单(新增资料源)
 
-**数据源**:知学云 `kc.zhixueyun.com` 本人账号「我的学习」—— 223 门课程 / 229 个文档 / 合计约 1.29 GB
+**数据源**:知学云 `kc.zhixueyun.com` 本人账号「我的学习」—— 223 门课程 / 187 个文档 / 合计约 1.05 GB(1,049,806,066 B)
 **产物**:`docs/platform-training-docs.md`(按专业分组的清单)+ `docs/platform-training-docs.json`(机器可读)
 **抓取**:`zhixueyun-kc-video` 技能新增 `scripts/kc_docs_collect.py`(`preview-new` → 公开 CDN `/document/<hash>.<ext>`,GET 免鉴权)
 **口径**:专业分类是按文件名+课程名关键词打分,属本仓库整理口径,非平台官方分类
@@ -166,6 +168,10 @@ docs/platform-training-docs.md        — 平台培训文档清单(人读);.json
 
 > ⚠ **2026-11-05 补记**:同样是在主 checkout 工作区写的、**当时没提交**,本分支与 `main` 的已提交历史里都没有。
 > 现已并回本文件。内容本身是 **Python 侧仓库**(`~/x_videos-dowloads/exam-lookup`)的状态,不在本仓 Rust 代码里。
+
+> ⚠ **2026-11-16 复测**:上面那行是 **2026-10-26 的快照**,Python 侧主库此后又长过 ——
+> `jr/out/docs.sqlite` 现在 **16.9 MB / `user_version=2` / 192 条 documents(其中 182 条 `chars>0`)/ 2,844 chunk**。
+> 该库仍在变动,数字以实测为准(复算:`sqlite3` 只读打开数 `documents` / `chunks` 行数)。
 
 ## 2026-11-04 审计修复轮(Phase R)
 
@@ -335,7 +341,7 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 ```bash
 cargo build --workspace
-cargo test --workspace                                    # 173 passed (engine 150 / app 23 / cli 0)
+cargo test --workspace                                    # 176 passed (engine 150 / app 26 / cli 0;engine 另有 6 ignored)
 cargo clippy --workspace --all-targets -- -D warnings    # 0 error
 cargo fmt --all -- --check                               # clean
 cargo run --package exam-engine --example smoke_realdata
