@@ -4,8 +4,8 @@
 
 > **状态**:Phase Q 完成 + **2026-11-04 审计修复轮**(9 项 P0/P1/P2 修复已落地)+
 > **2026-11-16 通读全项目轮**(T1/T2/T6 + H2/H3/H4 + 一组 LOW 修复)——
-> **241 tests**(engine 172 / app 59 / cli 10),clippy 0 error,`cargo fmt --check` 0 error,
-> 真实数据 parity 0.00%(1768 题)。
+> **243 个 `#[test]`**(engine 174 / app 59 / cli 10;实跑 **241 passed + 2 `#[ignore]`**),
+> clippy 0 error,`cargo fmt --check` 0 error,真实数据 parity 0.00%(1768 题)。
 > 真实数据 E2E:22 banks / 1768 题 / 1278 cards / 0 errors(Python `json_banks` 侧 17 banks / 1768 题)。
 > 详细计划见 `docs/plans/2026-11-13-blind-spot-hunt.md`,深度文档见 [`docs/`](docs/)。
 
@@ -112,7 +112,7 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 
 ## 阶段
 
-> 状态列的测试数 = **该阶段结束时的快照**;当前总数见文首状态行(241 tests)。
+> 状态列的测试数 = **该阶段结束时的快照**;当前总数见文首状态行(243 个 `#[test]`)。
 > Phase 编号沿用历史(`B` 编号空缺、`I+++` / `M+` 等带 `+` 后缀),**不重排** —— 重排会让各 R-xxx 报表里的阶段引用失效。
 
 | Phase | 内容 | 状态(阶段结束时) |
@@ -139,7 +139,7 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 | P | SettingsPage dioxus-ssr 结构化 render test(防 UI 回归) | ✅ 127 → 129 tests |
 | Q | `dump_parity.sh` 实际生成 — 题目级 parity 0.00%(R-015) | ✅ 129 tests |
 | **2026-11-04 审计修复轮** | P0-1 宽容反序列化 / P0-2 parity 分母 / P1-1 `q_fts` 扇出 / P1-2 LIKE ESCAPE / P1-3 watcher 代际隔离 / P1-4 重建移出 UI 线程 / P2-3 DB 迁移路径 / P2-7 cache status 读取时计算 | ✅ **153 tests**(engine 130 / app 23 / cli 0),clippy 0 error |
-| **2026-11-16 通读全项目轮** | T1 parity 门禁能红 / T2 perf 门禁能红 / T6 CLI 集成测试 / H2 rebuild 原子性 / H3 错题本原子写 / H4 watcher 不复活 / 一组 LOW(缓存吞错、间隔失效、TOCTOU、tags 污染、搜索占 UI 线程、练习页固定 20 题) | ✅ **241 tests**(engine 172 / app 59 / cli 10),clippy 0 error,`cargo fmt --check` 0 error |
+| **2026-11-16 通读全项目轮** | T1 parity 门禁能红 / T2 perf 门禁能红 / T6 CLI 集成测试 / H2 rebuild 原子性 / H3 错题本原子写 / H4 watcher 不复活 / 一组 LOW(缓存吞错、间隔失效、TOCTOU、tags 污染、搜索占 UI 线程、练习页固定 20 题) | ✅ **243 个 `#[test]`**(engine 174 / app 59 / cli 10;实跑 241 passed + 2 `#[ignore]`),clippy 0 error,`cargo fmt --check` 0 error |
 
 ## 报表索引(`docs/reports/`)
 

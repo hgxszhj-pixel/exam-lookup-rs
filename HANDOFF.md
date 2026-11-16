@@ -11,7 +11,7 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **176 passed** (engine 150 + app 26 + cli 0;engine 另有 6 项 `#[ignore]` = T4a 钉住的已知未修缺陷)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ **176 判题抽纯函数 +3(2026-11-13)** |
+| Tests | **241 passed** (engine 172 + app 59 + cli 10;engine 另有 2 项 `#[ignore]` = T4a 钉住、尚未修的已知缺陷)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **241 通读全项目轮 +65(2026-11-16)** |
 | Lint | cargo clippy --workspace --all-targets -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace exit 0 |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |
@@ -32,6 +32,8 @@ I+++ notify watcher 模块 · J 首启动 UX + 快捷键 · K 三篇 doc ·
 **R 2026-11-04 审计修复轮 — 9 项 P0/P1/P2 修复落地(P0-1/P0-2/P1-1/P1-2/P1-3/P1-4/P2-3/P2-7 + 文档对齐 P2-5)→ 153 tests**
 **S 2026-11-04 门禁真接线 — perf 预算门禁真断言 + CI workflow(fmt/clippy/test/perf)+ 仓库卫生 + RETURNING 回归修复 + GUI 手工烟测 → 173 tests**
 **T 2026-11-13 盲区狩猎轮(plan `docs/plans/2026-11-13-blind-spot-hunt.md`)— T4a engine 6 项已知缺陷钉成能红的测试(R-021)+ T5 练习页判题抽纯函数 + 表驱动测试(R-019)→ 176 tests**
+**U 2026-11-16 通读全项目轮(同一 plan 的 §7 新增 T12..T19)— T1 parity 门禁修到能红(R-017)+ T2 perf 门禁去假绿灯 + T6 CLI 集成测试(10 条)+ H2 rebuild 原子性(R-023)+ H3 错题本原子写(R-024)+ H4 app 状态硬化(R-025)+ 引擎卫生(R-027)+ UI 响应性(R-028)+ 文档漂移订正(R-026)+ 全仓 fmt + 平台培训文档清单入库 → 241 tests**
+**未完成(诚实清单)**:T7 卡片差分 / T9 检索召回差分 / T11 property 测试 —— 三个 agent 的会话被 API 配额耗尽(429)中断,未动工;另有 N1(`shell.rs` 在 `onclick` 里调 hook)、N2(「全部清空」无二次确认)两项未做。详见 plan 的 §8。
 
 报表:`docs/reports/R-001..R-013` + `R-015` + **`R-016`(2026-11-04 全量代码审计,末尾附 GUI 手工烟测记录)** + `R-019`(练习页判题抽纯函数)+ `R-021`(engine 侧 6 项已知缺陷钉成能红的测试)+ `R-COVERAGE.md` + `R-PERF.md` + `R-FINAL.md` + `2026-11-13-lot-map-research-and-code-audit.md`(盲区审计)+ **`docs/plans/2026-10-12-audit-fix.md`** + **`docs/plans/2026-10-12-watcher-integration.md`** + **`docs/plans/2026-11-13-blind-spot-hunt.md`**
 编号缺口 `R-014` / `R-018` / `R-020` —— **从未存在过**(`git log --all --diff-filter=A -- 'docs/reports/R-014*'` 为空);按 `docs/agents/issue-tracker.md` 约定,报告 ID 三位递增、**不复用**

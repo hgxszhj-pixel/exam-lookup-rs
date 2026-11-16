@@ -420,3 +420,35 @@ watcher 在编辑器写一半时触发重建即命中。
    R-004 记为"决策未落地"。要锁成 `=0.7.9` 还是接受 `=0.7.10`,属于依赖契约变更。
 2. **CI 从未真跑过**:`gh` token 缺 `workflow` scope,任何带 `.github/workflows/` 改动的分支都推不上去。
    根因修复需用户执行 `gh auth refresh -h github.com -s workflow`。
+
+---
+
+## 9. 本轮 DoD 达成情况(对照 §6)
+
+| §6 条目 | 状态 | 证据 |
+|---|---|---|
+| 1. 每个 ticket 的验收标准**实跑过**,输出贴进对应 `docs/reports/R-0NN-*.md` | ✅(已完成的 ticket)/ ❌(T7 T9 T11 未动工) | R-017 / R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
+| 2. **至少 3 条「能让它红」的门禁用例被实跑证明 rc≠0** | ✅ | 见下表 |
+| 3. `cargo test --locked --workspace` 全绿且测试数 > 173 | ✅ | **243 个 `#[test]`**(实跑 241 passed + 2 ignored;engine 174 / app 59 / cli 10) |
+| 4. 新发现的缺陷全部落成 `docs/reports/` 条目(含复现步骤 + `file:line`) | ✅ | R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
+| 5. 集成分支上跑一次 `code-review`,处理完 CRITICAL/HIGH | ✅ | 两轴评审(Standards / Spec)结论见该轮汇报 |
+| 6. 缺陷清单按风险排好序,可直接进入下一轮修复排期 | ✅ | §8「未完成项」+ 本文件 §7 的 T12..T19 |
+
+### 第 2 条的门禁证据(逐条)
+
+| 门禁 | 「能让它红」的用例 | 证据 |
+|---|---|---|
+| T1 parity 门禁 | `scripts/parity_check.py --self-test` 的 5 个变异用例(两侧同字段同时变空 / 一侧缺字段 / 同 bank 内两题对调 / bank meta 漂移 / `_meta.total_questions` 漂移) | 每次变异 CLI **rc=1**;R-017 |
+| T2 perf 门禁 | `ci_scale_cannot_mask_the_returning_regression` / `scale_must_not_be_able_to_inflate_the_threshold` / `a_threshold_that_cannot_catch_the_known_regression_is_rejected` / `run_op_turns_a_panic_into_an_error` 等 7 条 | 审计实测:注入 `RETURNING` 变慢,旧 CI 配置(scale=3)**rc=0 假绿**,新配置**必红**;R-022 |
+| T4a engine 钉红 | 6 条 `#[ignore]` 用例 | **4 条本轮转为常跑并通过**(ignored 6 → 2),其余 2 条缺陷尚未修,保持钉红 |
+| H2 rebuild 原子性 | `failed_rebuild_keeps_previous_index_intact` / `failed_rebuild_with_malformed_bank_keeps_previous_index_intact` | 修复前红(`left: []` vs `right: [("keep-1", …)]`);R-023 |
+| H3 错题本原子写 | 6 条(write_atomic 的 inode 不变 / export_to 同样 / 损坏必须被报告 ×3 / 损坏原始字节必须被保留成备份) | 修复前 **8 passed / 6 failed,rc=101**;R-024 |
+
+### 仍然只做到"仅本地验证"的部分
+
+**CI 从未真跑过** —— 推送带 `.github/workflows/` 改动的分支会被 token 的 `workflow` scope 拒绝。
+本轮所有门禁结论都标注"仅本地验证"。根因修复需用户执行:
+
+```bash
+gh auth refresh -h github.com -s workflow
+```
