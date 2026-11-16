@@ -3,6 +3,8 @@
 **项目**:Rust + Dioxus 0.7.9 desktop,Python stdlib 题库迁移
 **位置**:`/Users/hgxszhj/develop_software/exam-lookup-rs/`
 **封盘**:v1.0 @ 2026-10-04 (commit cb175ae)
+**当前工作分支**:`blind-spot-hunt-2026-11-16` @ `05dcf3e`(本地,**推不上去** —— 见「CI workflow 推不上去」)
+**基线**:`worktree-audit-fix-2026-11-04` @ `f4735c7`(含 CI workflow + 工具链锁 + R-016 审计)
 **数据源**(只读):`/Users/hgxszhj/x_videos-dowloads/exam-lookup/`
 **GitHub**:https://github.com/hgxszhj-pixel/exam-lookup-rs(注意:是 pixel 账号,不是 hgxszhj)
 
@@ -11,9 +13,11 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **248 passed** (engine 178 + app 60 / cli 10;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **248 通读全项目轮 +72(2026-11-16)** |
+| Tests | **248 passed** (engine 178 + app 60 + cli 10;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **248 通读全项目轮 +72(2026-11-16)** |
 | Lint | cargo clippy --workspace --all-targets -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace exit 0 |
+| fmt | `cargo fmt --all -- --check` **exit 0**(⚠️ 2026-11-16 之前**提交态跑不过** —— 旧的 28 个脏文件是 rustfmt 重排,本轮已按 T18 一次性 `cargo fmt --all` 落地) |
+| perf 门禁 | `cargo bench --locked -p exam-engine --bench perf` exit 0;阈值 `build_index` **21.0 ms**(2026-11-16 按本机实测锚点重标定,见 R-022) |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |
 
 ## 已落档阶段
@@ -33,9 +37,10 @@ I+++ notify watcher 模块 · J 首启动 UX + 快捷键 · K 三篇 doc ·
 **S 2026-11-04 门禁真接线 — perf 预算门禁真断言 + CI workflow(fmt/clippy/test/perf)+ 仓库卫生 + RETURNING 回归修复 + GUI 手工烟测 → 173 tests**
 **T 2026-11-13 盲区狩猎轮(plan `docs/plans/2026-11-13-blind-spot-hunt.md`)— T4a engine 6 项已知缺陷钉成能红的测试(R-021)+ T5 练习页判题抽纯函数 + 表驱动测试(R-019)→ 176 tests**
 **U 2026-11-16 通读全项目轮(同一 plan 的 §7 新增 T12..T19)— T1 parity 门禁修到能红(R-017)+ T2 perf 门禁去假绿灯 + T6 CLI 集成测试(10 条)+ H2 rebuild 原子性(R-023)+ H3 错题本原子写(R-024)+ H4 app 状态硬化(R-025)+ 引擎卫生(R-027)+ UI 响应性(R-028)+ 文档漂移订正(R-026)+ 全仓 fmt + 平台培训文档清单入库 → 248 tests**
+**U+ 2026-11-16 code review 整改轮(两轴:Standards / Spec)— 错误类型化(`RebuildError` → thiserror + `#[source]`;engine 新增 `EngineError::from_source`)+ 两份「原子写」实现合并到 `atomic_write.rs` + `SearchExecutor`/`DbStatusBanner` 搬进 `ui/common.rs` + perf 阈值按本机锚点重标定(21.0 ms)+ T4a 钉红的 6 条**全部转成常跑并通过**(ignored 6 → **0**)+ 文档失真订正 → 248 tests / 0 ignored**
 **未完成(诚实清单)**:T7 卡片差分 / T9 检索召回差分 / T11 property 测试 —— 三个 agent 的会话被 API 配额耗尽(429)中断,未动工;另有 N1(`shell.rs` 在 `onclick` 里调 hook)、N2(「全部清空」无二次确认)两项未做。详见 plan 的 §8。
 
-报表:`docs/reports/R-001..R-013` + `R-015` + **`R-016`(2026-11-04 全量代码审计,末尾附 GUI 手工烟测记录)** + `R-019`(练习页判题抽纯函数)+ `R-021`(engine 侧 6 项已知缺陷钉成能红的测试)+ `R-COVERAGE.md` + `R-PERF.md` + `R-FINAL.md` + `2026-11-13-lot-map-research-and-code-audit.md`(盲区审计)+ **`docs/plans/2026-10-12-audit-fix.md`** + **`docs/plans/2026-10-12-watcher-integration.md`** + **`docs/plans/2026-11-13-blind-spot-hunt.md`**
+报表:`docs/reports/R-001..R-013` + `R-015` + **`R-016`(2026-11-04 全量代码审计,末尾附 GUI 手工烟测记录)** + `R-017`(parity 门禁自举)+ `R-019`(练习页判题抽纯函数)+ `R-021`(engine 侧 6 项已知缺陷钉成能红的测试)+ **`R-022`(perf 门禁去假绿灯 + 阈值按本机重标定)** + **`R-023`(rebuild 原子性)** + **`R-024`(错题本原子写)** + **`R-025`(app 状态硬化)** + **`R-026`(文档漂移订正)** + **`R-027`(引擎卫生)** + **`R-028`(UI 响应性)** + `R-COVERAGE.md` + `R-PERF.md` + `R-FINAL.md` + `2026-11-13-lot-map-research-and-code-audit.md`(盲区审计)+ **`docs/plans/2026-10-12-audit-fix.md`** + **`docs/plans/2026-10-12-watcher-integration.md`** + **`docs/plans/2026-11-13-blind-spot-hunt.md`**
 编号缺口 `R-014` / `R-018` / `R-020` —— **从未存在过**(`git log --all --diff-filter=A -- 'docs/reports/R-014*'` 为空);按 `docs/agents/issue-tracker.md` 约定,报告 ID 三位递增、**不复用**
 设计:`docs/architecture.md` + `docs/port-from-python.md` + `docs/engine-design.md`
 
@@ -53,8 +58,20 @@ crates/exam-engine/src/source/         — inventory 自动注册 + load_json_bo
 crates/exam-engine/src/perf_budget.rs  — perf 预算阈值 + 门禁判定(Phase S;阈值从 Markdown 搬进代码)
 crates/exam-engine/benches/perf.rs     — divan 6 gates + **真断言**(Phase S:此前零断言)
 crates/exam-engine/examples/smoke_realdata.rs — 真实数据 smoke
-crates/exam-app/src/state.rs           — AppState (db + signals)
+crates/exam-app/src/state.rs           — AppState (db + signals)+ RebuildError 类型化错误 + watcher
+crates/exam-app/src/atomic_write.rs    — 原子写(temp→fsync→rename);wrongbook 与 settings 共用
+crates/exam-app/src/wrongbook.rs       — 错题本(原子写 + 损坏存证)
+crates/exam-app/src/ui/common.rs        — SearchExecutor(防抖+后台执行)与 DbStatusBanner(页面间共用)
 crates/exam-app/src/ui/settings.rs     — 数据根 + 主题 + DB 徽章
+crates/exam-app/src/ui/ask.rs          — 查题页(搜索走 SearchExecutor)
+crates/exam-app/src/ui/cards.rs        — 背题页(卡片检索)
+crates/exam-app/src/ui/practice.rs     — 练习页(有序分批 + 判题 + 错题本入库)
+crates/exam-app/src/ui/wrong.rs        — 错题本页
+crates/exam-cli/src/main.rs            — CLI 8 个子命令
+crates/exam-cli/tests/cli_integration.rs — CLI 集成测试 10 条(T6)
+crates/exam-engine/src/error.rs        — EngineError + from_source(保住类型化 source)
+scripts/parity_check.py                — parity 门禁(按 id 配对 + 比 meta + 变异自测)
+scripts/dump_parity.sh                 — Python ↔ Rust dump 对拍
 .github/workflows/ci.yml             — CI: engine(ubuntu) fmt/clippy/test + app(macos) clippy/test + perf gate(ubuntu)
 rust-toolchain.toml                   — 锁 1.99.1(rustfmt 漂移会让 fmt 门禁在无关 PR 上变红)
 docs/platform-training-docs.md        — 平台培训文档清单(人读);.json 同名(机器可读) ✅ 已入库(2026-11-16 抢救,T19)
@@ -275,12 +292,18 @@ gh auth refresh -h github.com -s workflow
 git push
 ```
 
-(SSH key 认证到的是**另一个** GitHub 账号 `hgxszhj`,对本仓库无写权限 —— 换 SSH 没用。)
+(SSH key 认证到的是**另一个** GitHub 账号 `hgxszhj`,对本仓库无写权限 —— 换 SSH 没用。
+实测 `ssh -T git@github.com` → `Hi hgxszhj!`,`git push git@github.com:hgxszhj-pixel/...` →
+`Permission to hgxszhj-pixel/exam-lookup-rs.git denied to hgxszhj`。)
+
+**2026-11-16 现状**:本轮集成分支 `blind-spot-hunt-2026-11-16` **同样推不上去** ——
+它继承自 `worktree-audit-fix-2026-11-04`,树里含 `.github/workflows/ci.yml`,
+所以**整个 push 被拒**,不是只拒那一个文件。**先补 scope,再推**;补不了 scope 就只能本地留着。
 
 ## 主 checkout 未提交改动(2026-11-05 实测)
 
 **位置**:`/Users/hgxszhj/develop_software/exam-lookup-rs`(分支 `main`,HEAD = `c06aca2` = PR #1 合并点)
-**状态**:`git status --porcelain` → **28 个已改 + 3 个未跟踪**
+**状态**:`git status --porcelain` → **28 个已改 + 3 个未跟踪**(2026-11-16 复核,**与 2026-11-05 实测一致,本轮没动过主 checkout**)
 
 ⚠️ **一句话:审计工作一件都不在这里。** 主 checkout 装的是**审计前**的代码;
 本轮 9 项 P0/P1/P2 修复全部只在本分支上。主 checkout 的"脏"是**排版 + 依赖漂移 + 交接文档**。
@@ -315,40 +338,79 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 | 路径 | 大小 | 处置 |
 |---|---|---|
-| `docs/platform-training-docs.md` | 49,863 B | **要救** —— 主 checkout 独有的产物,全仓库历史里从没提交过 |
+| `docs/platform-training-docs.md` | 49,863 B | ✅ **已救**(T19,2026-11-16 单独提交进集成分支);主 checkout 里这份副本还在,合并后可删 |
 | `docs/platform-training-docs.json` | 121,267 B | 同上 |
 | `.omc/` | 4 KB × 2 | 不用管 —— 本分支 `.gitignore` 第 14 行已忽略 `.omc/`,合并后自动消失 |
 
-### 处置顺序(不能反)
+### 处置顺序(不能反)—— **2026-11-16 更新**
 
-1. **先合 PR #2**,再处理主 checkout。反过来必卡:main 这 28 个本地改动与合并进来的文件重叠,
+1. **先合集成分支** `blind-spot-hunt-2026-11-16` → `main`,再处理主 checkout。
+   反过来必卡:main 这 28 个本地改动与合并进来的文件重叠,
    `git merge` 会直接拒绝(`Your local changes to the following files would be overwritten by merge`)。
+   ⚠️ **它包含 `worktree-audit-fix-2026-11-04` 的全部工作**(PR #2 的内容)→
+   合它一个就够,不必再单独合 PR #2。
+   ⚠️ **合之前先补 token scope**:`gh auth refresh -h github.com -s workflow`,
+   否则**推不上去**(树里含 `.github/workflows/ci.yml`)。
 2. 合并前在主 checkout `git checkout -- .` —— 丢掉 fmt 重排 + Cargo.lock 漂移 + HANDOFF 旧版。
    分支版本**已经是** fmt 合规、且带着审计要的 `futures-channel`,这 28 个文件的内容会被整体替换。
    HANDOFF 的 2026-10-26 两节已在合并内容里,不会丢。
-3. `docs/platform-training-docs.{md,json}` 单独一次提交 rescue —— 合并前后都安全
-   (分支不含这两个路径,merge 不会覆盖;untracked 也不挡 merge)。建议合并完再做。
+   (主 checkout 里 `docs/platform-training-docs.{md,json}` 两份副本已被 T19 抢救进分支,
+   合并完可直接删掉这两份 untracked 副本。)
 
-## 下次会话候选
+## 下次会话候选(按风险排好序,可直接进排期)
 
-- **合并本轮**:branch `worktree-audit-fix-2026-11-04` → main(**PR #2**,https://github.com/hgxszhj-pixel/exam-lookup-rs/pull/2)。
-  合并前先解掉 CI workflow commit 的 token 阻塞:`gh auth refresh -h github.com -s workflow` → `git push`。
-- **主 checkout 的 28 个脏文件**:合并前在主 checkout `git checkout -- .` 丢掉(不丢 merge 会被拒),
-  `docs/platform-training-docs.{md,json}` 单独提交救回来。详见「主 checkout 未提交改动」。
-- **R-004 决策未落地**:若仍要精确锁 `dioxus =0.7.9`,改 `crates/exam-app/Cargo.toml` 的 caret 为 `=0.7.9`(当前实解 0.7.10,代码在其上编译/测试全绿)。
-- **未修的小项**(本轮记录,均不影响正确性):重建期间顶部 DB 徽章显示旧题数(`ui/shell.rs:12` 每次渲染取快照 vs `rebuild_index` 先置 `Unloaded`)。
-- **门禁仍未全覆盖**:parity 门禁需外部 Python 仓库,进不了 CI;`exam-cli` 仍**零单测**。
+**先做(阻塞合并)**
+
+1. **解 token 阻塞**:`gh auth refresh -h github.com -s workflow` —— 否则集成分支推不上去,
+   CI 也永远跑不了(它从来没真跑过)。SSH 没用(见上)。
+2. **合并本轮**:branch `blind-spot-hunt-2026-11-16` → `main`(它已含 PR #2 的全部工作)。
+   合并前先在主 checkout `git checkout -- .` 丢掉那 28 个脏文件(不丢 merge 会被拒)。
+
+**P1 —— 真缺陷 / 门禁漏洞**
+
+3. **perf 门禁改成机器无关**(R-022 残余风险):阈值 21.0 ms 是**绝对值**,换机器仍需重量
+   (本轮已实测:28 ms 在本机上会**放回归过去**)。根治要在同一轮 bench 里同时量
+   「修复版」和「`RETURNING` 版」,断言两者有可观差距 —— 需要引擎出一个
+   `RowidStrategy` 之类的开关,属引擎 API 变更。
+4. **~100 处历史 `EngineError::other(format!(...))`** 仍在拍平类型化错误
+   (本轮只转了新增的 10 处;`EngineError::from_source` 已就位,见 `error.rs`)。
+5. **T7 卡片语料差分 / T8 `answers_*.json` 合并差分 / T9 检索召回差分 / T11 property 测试**
+   —— 四个 ticket 都没做(T7/T9/T11 是 agent 会话被 API 配额 429 中断,工作树干净;
+   T8 的验收也没做)。T9 做完 R-009 才算有基线,当前仍是「已知偏差,无基线」。
+
+**P2 —— 结构 / 决策**
+
+6. **文件超 800 行**(`coding-style.md` 的上限):`index.rs` 1830、`state.rs` ~1400、
+   `scheduler.rs` 960、`ui/practice.rs` 829;另有 3 个函数超 50 行。
+   拆分要同步改 `docs/architecture.md` 的模块边界表 —— **别顺手拆**。
+7. **`state.rs` 职责发散**:Theme / settings / 路径默认值 / DbStatus / watcher / 错误类型 / IO 都在里面。
+   候选拆法:`settings.rs` / `watcher.rs` / `errors.rs`。
+8. **R-004 决策未落地**:`crates/exam-app/Cargo.toml` 是 caret `0.7.9`,`Cargo.lock` 实解 **0.7.10**。
+   要锁 `=0.7.9` 还是接受 `=0.7.10`,属依赖契约变更。
+9. **`ui/shell.rs` 在 `onclick` 闭包里调 `use_navigator()`**(hook 应在渲染期调,
+   本仓约定见 `router.rs:68`)。**未能构造出可复现的失败**,所以没动 —— 要动请先证伪。
+10. **「全部清空」无二次确认**(`ui/wrong.rs`),且 `WrongBookStore::clear` 返回 `()`,
+    写盘失败回传不了。
+11. **`recovered_from_corrupt()` 没接进 UI** —— 错题本损坏目前**只有日志**,用户看不到提示条。
+12. **`AppState::conn()` 把裸 `MutexGuard` 交出去**,调用方全程持 DB 锁(会挡住 watcher 重建)。
+
+**已知但不影响正确性**
+
+13. 重建期间顶部 DB 徽章显示旧题数(`ui/shell.rs` 每次渲染取快照 vs `rebuild_index` 先置 `Unloaded`)。
+14. parity 门禁需外部 Python 仓库,进不了 CI(只能本地跑 / `workflow_dispatch`)。
 
 ## 验收命令
 
 ```bash
 cargo build --workspace
-cargo test --workspace                                    # 248 passed (engine 178 / app 60 / cli 10;0 ignored)
+cargo test --workspace                                    # 248 passed (engine 178 / app 60 + cli 10;0 ignored)
 cargo clippy --workspace --all-targets -- -D warnings    # 0 error
 cargo fmt --all -- --check                               # clean
 cargo run --package exam-engine --example smoke_realdata
-# perf 预算门禁(Phase S;CI 里带 EXAM_PERF_BUDGET_SCALE=3)
-cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
+# perf 预算门禁(缩放只许收紧:EXAM_PERF_BUDGET_SCALE 被夹到 ≤1.0)
+EXAM_PERF_BUDGET_SCALE=1 cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
+# 反证门禁能红:把 crates/exam-engine/src/index.rs 的 upsert 改回 `... RETURNING rowid`
+#   → build_index 实测 25.9 ms > 上限 21.0 ms → 退出码 1;改回来即绿(见 R-022)
 # CLI smoke
 cargo run --bin exam-cli -- load --source json_banks --data-root /tmp/nonexistent_xxx
 cargo run --bin exam-cli -- load --source json_banks --data-root /tmp/.
