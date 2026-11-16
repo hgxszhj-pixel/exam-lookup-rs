@@ -1,0 +1,13 @@
+# 工具链锁定 —— CI 的 fmt / clippy 门禁必须跟本地验过的是同一套。
+#
+# 为什么锁:审计 P2-6b 发现 `cargo fmt --check` 在提交态就不通过(73 处 diff),
+# 而仓库没有 rustfmt 配置 —— 说明「提交前跑 fmt」这道门禁**从未真正生效**。
+# 再往前一步:如果 CI 用的是 runner 当天的 stable,rustfmt 版本漂移会让门禁
+# 在与本次改动无关的 PR 上变红 —— 那就是「codified 但不可用」,比没有门禁更坏。
+#
+# 锁到具体 patch 版本 = fmt / clippy 的行为可复现。
+# 升级时:改这里 + 本地 `cargo +<新版本> fmt --all` + 提交格式变化。
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

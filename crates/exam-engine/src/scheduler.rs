@@ -11,13 +11,13 @@
 //! - `Expired` 状态强制重跑,`Fresh` 状态跳过
 //! - 不重试:load 失败 → 仍写 cache(notes 标 error),防雪崩(对齐 R-007)
 
-use crate::cache::{CacheEntry, CacheStatus, CacheStore, compute_status, should_refresh};
-use crate::source::{Interval, LoadResult, Source};
+use crate::cache::{compute_status, should_refresh, CacheEntry, CacheStatus, CacheStore};
 #[cfg(test)]
 use crate::error::EngineError;
+use crate::source::{Interval, LoadResult, Source};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// 失败 source 退避的初始秒数。后续 attempts 指数倍增,封顶 [`MAX_BACKOFF_SECS`]。
@@ -163,9 +163,24 @@ impl Scheduler {
             let load_result = e.source.load(data_root);
 
             match load_result {
-                Ok(results) => {
-                    let (banks, questions) = summarize(&results);
+                Ok(outcome) => {
+                    let (banks, questions) = summarize(&outcome.results);
                     let status = compute_status(now, ttl_secs, now);
+                    // 文件级失败不致命,但要留痕(P0-1)
+                    let notes = if outcome.issues.is_empty() {
+                        None
+                    } else {
+                        Some(format!(
+                            "{} 个文件加载失败:{}",
+                            outcome.issues.len(),
+                            outcome
+                                .issues
+                                .iter()
+                                .map(|i| i.path.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                    };
                     let entry = CacheEntry {
                         source_id: source_id.to_string(),
                         fetched_at: now,
@@ -173,7 +188,7 @@ impl Scheduler {
                         status,
                         banks,
                         questions,
-                        notes: None,
+                        notes,
                     };
                     // upsert 失败不中断(本地 cache 写失败应容忍)
                     let _ = self
@@ -300,17 +315,27 @@ mod tests {
     }
 
     impl Source for CountingSource {
-        fn id(&self) -> &'static str { self.id }
-        fn display_name(&self) -> &'static str { self.display }
-        fn interval(&self) -> Interval { self.interval }
-        fn load(&self, _data_root: &Path) -> crate::Result<Vec<LoadResult>> {
-            self.counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec![LoadResult {
-                bank_id: crate::types::BankId::new("b1"),
-                meta: None,
-                questions: vec![],
-                cards: vec![],
-            }])
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn display_name(&self) -> &'static str {
+            self.display
+        }
+        fn interval(&self) -> Interval {
+            self.interval
+        }
+        fn load(&self, _data_root: &Path) -> crate::Result<crate::source::LoadOutcome> {
+            self.counter
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::source::LoadOutcome {
+                results: vec![LoadResult {
+                    bank_id: crate::types::BankId::new("b1"),
+                    meta: None,
+                    questions: vec![],
+                    cards: vec![],
+                }],
+                issues: vec![],
+            })
         }
     }
 
@@ -411,10 +436,16 @@ mod tests {
         // Failing source: load 返回错误
         struct FailSource;
         impl Source for FailSource {
-            fn id(&self) -> &'static str { "fail" }
-            fn display_name(&self) -> &'static str { "Fail" }
-            fn interval(&self) -> Interval { Interval::Test }
-            fn load(&self, _: &Path) -> crate::Result<Vec<LoadResult>> {
+            fn id(&self) -> &'static str {
+                "fail"
+            }
+            fn display_name(&self) -> &'static str {
+                "Fail"
+            }
+            fn interval(&self) -> Interval {
+                Interval::Test
+            }
+            fn load(&self, _: &Path) -> crate::Result<crate::source::LoadOutcome> {
                 Err(EngineError::Other("simulated io failure".into()))
             }
         }
@@ -447,11 +478,7 @@ mod tests {
         s.register(counting_source("live", Interval::Test, counter));
 
         let stop = Arc::new(AtomicBool::new(false));
-        let outcomes = s.run_loop_for(
-            &dummy_root(),
-            Duration::from_millis(2500),
-            stop.clone(),
-        );
+        let outcomes = s.run_loop_for(&dummy_root(), Duration::from_millis(2500), stop.clone());
 
         let fires = counter.load(std::sync::atomic::Ordering::SeqCst);
         assert!(
@@ -503,16 +530,24 @@ mod tests {
             counter: &'static std::sync::atomic::AtomicUsize,
         }
         impl Source for CountingFailSource {
-            fn id(&self) -> &'static str { "fail_counted" }
-            fn display_name(&self) -> &'static str { "FailCounted" }
-            fn interval(&self) -> Interval { Interval::Test }
-            fn load(&self, _: &Path) -> crate::Result<Vec<LoadResult>> {
-                self.counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fn id(&self) -> &'static str {
+                "fail_counted"
+            }
+            fn display_name(&self) -> &'static str {
+                "FailCounted"
+            }
+            fn interval(&self) -> Interval {
+                Interval::Test
+            }
+            fn load(&self, _: &Path) -> crate::Result<crate::source::LoadOutcome> {
+                self.counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err(EngineError::Other("simulated".into()))
             }
         }
-        let fail_src: &'static CountingFailSource =
-            Box::leak(Box::new(CountingFailSource { counter: load_count }));
+        let fail_src: &'static CountingFailSource = Box::leak(Box::new(CountingFailSource {
+            counter: load_count,
+        }));
         s.register(fail_src);
 
         // Tick #1: 首次失败,应触发 1 次 load
@@ -546,16 +581,24 @@ mod tests {
             counter: &'static std::sync::atomic::AtomicUsize,
         }
         impl Source for CountingFailSource {
-            fn id(&self) -> &'static str { "fail_expire" }
-            fn display_name(&self) -> &'static str { "FailExpire" }
-            fn interval(&self) -> Interval { Interval::Test }
-            fn load(&self, _: &Path) -> crate::Result<Vec<LoadResult>> {
-                self.counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fn id(&self) -> &'static str {
+                "fail_expire"
+            }
+            fn display_name(&self) -> &'static str {
+                "FailExpire"
+            }
+            fn interval(&self) -> Interval {
+                Interval::Test
+            }
+            fn load(&self, _: &Path) -> crate::Result<crate::source::LoadOutcome> {
+                self.counter
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err(EngineError::Other("simulated".into()))
             }
         }
-        let fail_src: &'static CountingFailSource =
-            Box::leak(Box::new(CountingFailSource { counter: load_count }));
+        let fail_src: &'static CountingFailSource = Box::leak(Box::new(CountingFailSource {
+            counter: load_count,
+        }));
         s.register(fail_src);
 
         let t0 = now_secs();
@@ -583,17 +626,26 @@ mod tests {
             mode: &'static std::sync::atomic::AtomicBool,
         }
         impl Source for FlakySource {
-            fn id(&self) -> &'static str { "flaky" }
-            fn display_name(&self) -> &'static str { "Flaky" }
-            fn interval(&self) -> Interval { Interval::Test }
-            fn load(&self, _: &Path) -> crate::Result<Vec<LoadResult>> {
+            fn id(&self) -> &'static str {
+                "flaky"
+            }
+            fn display_name(&self) -> &'static str {
+                "Flaky"
+            }
+            fn interval(&self) -> Interval {
+                Interval::Test
+            }
+            fn load(&self, _: &Path) -> crate::Result<crate::source::LoadOutcome> {
                 if self.mode.load(std::sync::atomic::Ordering::SeqCst) {
-                    Ok(vec![LoadResult {
-                        bank_id: crate::types::BankId::new("b1"),
-                        meta: None,
-                        questions: vec![],
-                        cards: vec![],
-                    }])
+                    Ok(crate::source::LoadOutcome {
+                        results: vec![LoadResult {
+                            bank_id: crate::types::BankId::new("b1"),
+                            meta: None,
+                            questions: vec![],
+                            cards: vec![],
+                        }],
+                        issues: vec![],
+                    })
                 } else {
                     Err(EngineError::Other("flaky fail".into()))
                 }
@@ -628,5 +680,98 @@ mod tests {
         assert_eq!(next_backoff_secs(7), 300);
         // 极端 attempts(>20) 不应 overflow
         assert_eq!(next_backoff_secs(1000), 300);
+    }
+
+    // ================ T4a:钉住 R-016 P2-7 的已知未修缺陷 ================
+    //
+    // 下面两条测试**当前是红的**(故意)。详见
+    // `docs/reports/R-021-engine-known-defects-pinned.md`。
+
+    /// T4a / R-016 P2-7:cache mutex 被 poison 后,scheduler **不得 panic**。
+    ///
+    /// 缺陷(`scheduler.rs:132` / `:197` / `:228`):
+    /// `self.cache.lock().expect("cache mutex poisoned")`
+    /// —— 只要持锁期间发生一次 panic,`Mutex` 就被 poison;之后**每一次** tick
+    /// 都会在 `.expect()` 上 panic,调度线程直接死掉,而不是把错误返回给调用方。
+    ///
+    /// 本测试:先在持锁期间故意 panic 一次把 mutex 毒化(放在独立线程里,
+    /// 免得那次 panic 打断本测试),再断言 `Scheduler::due_indices` 不得 panic。
+    #[test]
+    #[ignore = "R-016 P2-7 item 3: scheduler.rs:132/197/228 `.expect(\"cache mutex poisoned\")` → 一次 panic 后每个 tick 都 panic;见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn poisoned_cache_mutex_must_not_panic_the_scheduler() {
+        let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
+
+        // 在独立线程里持锁 panic → mutex 被 poison(join 吸收掉那次 panic)
+        let poisoner = store.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoner.lock().expect("mutex not poisoned yet");
+            panic!("simulated panic while holding the cache lock");
+        });
+        assert!(
+            handle.join().is_err(),
+            "持锁期间的 panic 必须真的发生,否则本测试没毒化 mutex,等于空跑"
+        );
+
+        let mut s = Scheduler::new(store);
+        let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        s.register(counting_source("poisoned", Interval::Test, counter));
+
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.due_indices(now_secs())));
+
+        assert!(
+            res.is_ok(),
+            "cache mutex 被 poison 后,scheduler 必须把错误返回给调用方,\
+             而不是 panic 掉调度线程(scheduler.rs:132 的 \
+             `.expect(\"cache mutex poisoned\")` → 一次 panic 之后每个 tick 都 panic)"
+        );
+    }
+
+    /// T4a / R-016 P2-7:cache DB 读错误不得被静默吞掉。
+    ///
+    /// 缺陷(`scheduler.rs:134`):
+    /// ```text
+    /// let cached = self.cache.lock().expect("cache mutex poisoned")
+    ///     .get(e.source.id())
+    ///     .ok()      // ← 读错误在这里被丢掉
+    ///     .flatten();
+    /// ```
+    /// `.ok()` 把 `Err` 变成 `None`,`.flatten()` 再把 `None`(没有这一行)和
+    /// `Some(None)`(读失败)混成同一个 `None` —— **"读失败"与"没有缓存"不可区分**。
+    /// 于是 `should_refresh(None, ..)` 恒为 `true`,后果有三:
+    /// - cache 闸门彻底失效 → 每个 source 每个 tick 都重载(缓存形同虚设);
+    /// - 退避判断虽然另有 `next_retry_at`,但 cache 侧的"失败即退避"永远不触发;
+    /// - 最要命的是**错误对调用方完全不可见** —— `TickOutcome.error` 永远是 `None`。
+    ///
+    /// 本测试:tick 一次成功(写入 Fresh 缓存)→ 破坏 cache schema(让 `get` 返回 Err)
+    /// → 再 tick 一次,断言这次 tick 必须把读错误报出来。
+    #[test]
+    #[ignore = "R-016 P2-7 item 4: scheduler.rs:134 `.get(..).ok().flatten()` 吞掉 DB 读错误 → should_refresh 恒 true → 每个 tick 都重载;见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn cache_read_error_is_surfaced_instead_of_being_swallowed() {
+        let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
+        let mut s = Scheduler::new(store.clone());
+        let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        s.register(counting_source("db_broken", Interval::Slow, counter));
+
+        let t0 = now_secs();
+        // tick #1:成功 → 写入 Fresh 缓存(ttl = Slow = 3600s)
+        s.tick(&dummy_root(), t0);
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "第一次 tick 必须真的 load 过一次"
+        );
+
+        // 破坏 cache DB → 之后 `get()` 返回 Err(模拟真实 DB 读错误)
+        store.lock().unwrap().break_schema_for_test();
+
+        // tick #2:读 cache 失败
+        let outcomes = s.tick(&dummy_root(), t0 + 1);
+        assert!(
+            outcomes.iter().any(|o| o.error.is_some()),
+            "cache DB 读失败必须被上报(TickOutcome.error),不能被 `.ok().flatten()` 静默吞掉。\
+             现状:错误消失 → cached=None → should_refresh 恒为 true → \
+             每个 source 每个 tick 都重载,而且调用方完全看不到失败"
+        );
     }
 }
