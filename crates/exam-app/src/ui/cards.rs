@@ -2,9 +2,12 @@
 //!
 //! 数据源:`data_root/crawl/*问答.json` → IndexBuilder → SQLite `card` + `card_fts`。
 //! 搜索:`state.search_cards(query, limit)` → `Vec<CardHit>`。
+//!
+//! **搜索跑在后台线程,而且带防抖**(M4)—— 与 `ui/ask.rs` 同一套
+//! [`SearchExecutor`]。旧实现在 `oninput` 里同步查,每敲一键卡一次窗口。
 
 use crate::state::AppState;
-use crate::ui::ask::DbStatusBanner;
+use crate::ui::ask::{DbStatusBanner, SearchExecutor};
 use dioxus::prelude::*;
 
 #[component]
@@ -13,6 +16,16 @@ pub fn CardsPage() -> Element {
     let mut query = use_signal(String::new);
     let mut hits: Signal<Vec<exam_engine::CardHit>> = use_signal(Vec::new);
     let mut error = use_signal(|| Option::<String>::None);
+    /// 搜索中(请求已发出,结果还没回来)。
+    let mut searching = use_signal(|| false);
+    /// 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
+    let mut gen = use_signal(|| 0u64);
+    /// 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
+    let executor = use_hook(|| {
+        let st = state.clone();
+        SearchExecutor::spawn("cards-search", move |q| st.search_cards(q, 32))
+            .map_err(|e| e.to_string())
+    });
 
     rsx! {
         main {
@@ -29,30 +42,59 @@ pub fn CardsPage() -> Element {
                     autofocus: true,
                     value: "{query}",
                     oninput: {
-                        let state = state.clone();
+                        let executor = executor.clone();
                         move |e: Event<FormData>| {
                             let v = e.value().to_string();
                             query.set(v.clone());
-                            if v.trim().is_empty() {
+                            // 代际号 +1:本次输入作废了之前所有还没回来的结果。
+                            let g = gen() + 1;
+                            gen.set(g);
+                            let q = v.trim().to_string();
+                            if q.is_empty() {
                                 hits.set(Vec::new());
                                 error.set(None);
+                                searching.set(false);
                                 return;
                             }
-                            match state.search_cards(&v, 32) {
-                                Ok(r) => { hits.set(r); error.set(None); }
-                                Err(e) => error.set(Some(e)),
+                            match &executor {
+                                Ok(ex) => {
+                                    let rx = ex.submit(q);
+                                    searching.set(true);
+                                    // 结果回到 **UI 线程** 再写 signal —— signal 只能在 UI 线程写。
+                                    dioxus::prelude::spawn(async move {
+                                        match rx.await {
+                                            Ok(Ok(rows)) => {
+                                                if gen() != g {
+                                                    return; // 过期结果,丢弃
+                                                }
+                                                hits.set(rows);
+                                                error.set(None);
+                                                searching.set(false);
+                                            }
+                                            Ok(Err(e)) => {
+                                                if gen() != g {
+                                                    return; // 过期结果,丢弃
+                                                }
+                                                error.set(Some(e));
+                                                searching.set(false);
+                                            }
+                                            // Err = 被更新的输入取代(或工作线程退出)→ 不动 UI。
+                                            Err(_) => {}
+                                        }
+                                    });
+                                }
+                                Err(e) => error.set(Some(format!("搜索线程启动失败:{e}"))),
                             }
                         }
                     },
-                    onkeydown: {
-                        let state = state.clone();
-                        move |e: Event<KeyboardData>| {
-                            if e.key() == Key::Escape {
-                                query.set(String::new());
-                                hits.set(Vec::new());
-                                error.set(None);
-                                let _ = state;
-                            }
+                    onkeydown: move |e: Event<KeyboardData>| {
+                        if e.key() == Key::Escape {
+                            query.set(String::new());
+                            hits.set(Vec::new());
+                            error.set(None);
+                            searching.set(false);
+                            // 作废还在后台跑的搜索:代际号 +1,回来的结果会被丢弃。
+                            gen.set(gen() + 1);
                         }
                     },
                 }
@@ -60,7 +102,10 @@ pub fn CardsPage() -> Element {
             if let Some(err) = error() {
                 p { style: "color:var(--danger);", "{err}" }
             }
-            if !query.read().trim().is_empty() && hits.read().is_empty() && error.read().is_none() {
+            if searching() {
+                p { style: "color:var(--muted);", "搜索中…" }
+            }
+            if !query.read().trim().is_empty() && hits.read().is_empty() && error.read().is_none() && !searching() {
                 p { style: "color:var(--muted);", "无命中(尝试缩短关键词)" }
             }
             if query.read().trim().is_empty() && hits.read().is_empty() {
@@ -86,5 +131,44 @@ pub fn CardsPage() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    //! 用 dioxus-ssr 渲染 CardsPage → 关键结构断言。
+    use super::*;
+    use crate::state::AppSettings;
+    use dioxus_ssr::render;
+
+    fn render_with_state(state: AppState) -> String {
+        fn harness(state: AppState) -> Element {
+            use_context_provider(|| state);
+            rsx! { CardsPage {} }
+        }
+        let mut dom = VirtualDom::new_with_props(harness, state);
+        dom.rebuild_in_place();
+        render(&dom)
+    }
+
+    fn fixture_state() -> AppState {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("test.db"),
+            ..Default::default()
+        };
+        AppState::bootstrap_from(settings)
+    }
+
+    #[test]
+    fn cards_page_contains_search_box_and_hint() {
+        let html = render_with_state(fixture_state());
+        assert!(html.contains("背题卡片"), "页面标题必须存在");
+        assert!(html.contains("search-input"), "搜索框必须存在");
+        assert!(
+            html.contains("在搜索框输入关键词"),
+            "空态提示必须存在"
+        );
     }
 }
