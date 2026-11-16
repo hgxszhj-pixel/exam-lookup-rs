@@ -368,9 +368,7 @@ fn build_index(bencher: Bencher) {
     // 决定进程怎么死(见文件头「2026-11-13 审计 T2」第 2 条)。
     let outcome = run_op(|| {
         let fx = Fixture::new();
-        bencher.bench(|| {
-            divan::black_box(op_or_fail("build_index", || op_build_index(&fx)))
-        });
+        bencher.bench(|| divan::black_box(op_or_fail("build_index", || op_build_index(&fx))));
         BUILD_INDEX_GATE.call_once(|| {
             gate(&BUILD_INDEX, measure_ms(|| op_build_index(&fx)));
         });
@@ -419,9 +417,7 @@ fn search_like(bencher: Bencher) {
         // LIKE 兜底路径专用查询:见 `LATIN_TOKEN_QUESTION` —— FTS 侧没有 "AB" token,
         // 查 "AB" 必然落到 LIKE 兜底。
         let q = SearchQuery::new("AB");
-        bencher.bench(|| {
-            divan::black_box(op_or_fail("search_like", || op_search(&fx, &q)))
-        });
+        bencher.bench(|| divan::black_box(op_or_fail("search_like", || op_search(&fx, &q))));
         SEARCH_LIKE_GATE.call_once(|| {
             // 自证路径:恰好命中那道带 'A、B' 的题,且 kind 是 Like。
             // (若 FTS 抢先命中,会返回一堆含 'A'/'B' 单字 token 的题,数量对不上。)
@@ -478,10 +474,13 @@ fn load_json_banks(bencher: Bencher) {
     let outcome = run_op(|| {
         let fx = Fixture::new();
         bencher.bench(|| {
-            divan::black_box(op_or_fail("load_json_banks", || op_load_json_banks(fx.root)))
+            divan::black_box(op_or_fail("load_json_banks", || {
+                op_load_json_banks(fx.root)
+            }))
         });
         LOAD_JSON_BANKS_GATE.call_once(|| {
-            let Some(results) = op_or_fail("load_json_banks 自证", || op_load_json_banks(fx.root))
+            let Some(results) =
+                op_or_fail("load_json_banks 自证", || op_load_json_banks(fx.root))
             else {
                 return;
             };
@@ -501,7 +500,9 @@ fn load_crawl_cards(bencher: Bencher) {
     let outcome = run_op(|| {
         let fx = Fixture::new();
         bencher.bench(|| {
-            divan::black_box(op_or_fail("load_crawl_cards", || op_load_crawl_cards(fx.root)))
+            divan::black_box(op_or_fail("load_crawl_cards", || {
+                op_load_crawl_cards(fx.root)
+            }))
         });
         LOAD_CRAWL_CARDS_GATE.call_once(|| {
             let Some(results) =

@@ -509,7 +509,10 @@ mod tests {
             })
             .unwrap();
 
-        let got = store.get("stale_but_stored_fresh", Interval::Slow).unwrap().unwrap();
+        let got = store
+            .get("stale_but_stored_fresh", Interval::Slow)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             got.status,
             CacheStatus::Expired,
@@ -633,7 +636,10 @@ mod tests {
                 notes: None,
             };
             store.upsert(&entry).unwrap();
-            assert!(store.get(&format!("k{i}"), Interval::Slow).unwrap().is_some());
+            assert!(store
+                .get(&format!("k{i}"), Interval::Slow)
+                .unwrap()
+                .is_some());
         }
         assert_eq!(store.list().unwrap().len(), 50);
     }

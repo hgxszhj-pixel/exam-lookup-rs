@@ -399,9 +399,8 @@ impl AppState {
         db_path: &Path,
     ) -> Result<BuildStats, RebuildError> {
         // 1. 一次性 build 到指定 db_path(独立连接,不影响 self.db)
-        let mut builder = IndexBuilder::open(db_path).map_err(|e| {
-            RebuildError::OpenIndexFailed(format!("{} ({e})", db_path.display()))
-        })?;
+        let mut builder = IndexBuilder::open(db_path)
+            .map_err(|e| RebuildError::OpenIndexFailed(format!("{} ({e})", db_path.display())))?;
         let stats = builder.rebuild(data_root).map_err(|e| {
             RebuildError::RebuildFailed(format!("{e} (data_root={})", data_root.display()))
         })?;
@@ -636,13 +635,9 @@ fn watcher_consumer_loop(
                         questions,
                         cards,
                         errors,
-                    } => tracing::info!(
-                        banks,
-                        questions,
-                        cards,
-                        errors,
-                        "watcher 触发自动重建完成"
-                    ),
+                    } => {
+                        tracing::info!(banks, questions, cards, errors, "watcher 触发自动重建完成")
+                    }
                     RebuildOutcome::Skipped => {
                         tracing::debug!("watcher 跳过: 已有重建正在进行");
                     }
@@ -863,7 +858,11 @@ mod tests {
             "db_path 必须落在应用数据目录里"
         );
         assert!(
-            s.db_path.file_name().unwrap().to_string_lossy().contains("questions"),
+            s.db_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("questions"),
             "文件名应仍是 questions.db"
         );
     }
