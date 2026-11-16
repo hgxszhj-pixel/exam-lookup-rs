@@ -239,28 +239,36 @@ impl IndexBuilder {
             .conn
             .unchecked_transaction()
             .map_err(|e| EngineError::other(format!("begin tx: {e}")))?;
-        tx.execute("DELETE FROM q", [])
-            .map_err(|e| EngineError::other(format!("delete q: {e}")))?;
-        tx.execute("DELETE FROM q_fts", [])
-            .map_err(|e| EngineError::other(format!("delete q_fts: {e}")))?;
-        tx.execute("DELETE FROM card", [])
-            .map_err(|e| EngineError::other(format!("delete card: {e}")))?;
-        tx.execute("DELETE FROM card_fts", [])
-            .map_err(|e| EngineError::other(format!("delete card_fts: {e}")))?;
+        truncate_in_tx(&tx)?;
         tx.commit()
             .map_err(|e| EngineError::other(format!("commit truncate: {e}")))?;
         Ok(())
     }
 
     /// 从所有已注册 source 重建索引(自动 truncate + populate)。
+    ///
+    /// **H2(R-023)**:清空与填充在**同一个事务**里 —— 填充失败时整体回滚,
+    /// 磁盘上的**旧索引原样保留**,而不是留下一个空库。
+    ///
+    /// 修复前是三段独立事务:`init_schema` → `truncate`(**已提交**)→ `populate`(可能失败)。
+    /// truncate 一提交索引就空了;populate 随后失败 → 返回 Err,但磁盘上是个空库。
+    /// GUI 的 watcher 在题库文件写到一半时触发 rebuild → 用户搜什么都搜不到。
+    ///
     /// Step 1.1 (2026-10-12): instrument rebuild + emit single info log on completion
     /// (entry span emit is enough; outcome logged at the bottom of the fn).
     #[tracing::instrument(skip_all, fields(data_root = %data_root.display()))]
     pub fn rebuild(&mut self, data_root: &Path) -> Result<BuildStats> {
         self.init_schema()?;
-        self.truncate()?;
-        let stats = self.populate(data_root)?;
-        upsert_meta(&self.conn, "last_rebuild_at", &now_iso8601())?;
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| EngineError::other(format!("begin rebuild tx: {e}")))?;
+        // 破坏段 + 填充段共用一个事务:任何一步失败 → 整体回滚 → 旧索引原样保留。
+        truncate_in_tx(&tx)?;
+        let stats = populate_in_tx(&tx, data_root)?;
+        upsert_meta(&tx, "last_rebuild_at", &now_iso8601())?;
+        tx.commit()
+            .map_err(|e| EngineError::other(format!("commit rebuild: {e}")))?;
         tracing::info!(
             banks = stats.banks,
             questions = stats.questions,
@@ -278,82 +286,13 @@ impl IndexBuilder {
     ///   source 整体失败**才算整体失败(否则「空 data_root」会被当成成功,静默产出 0 题索引)
     #[tracing::instrument(skip_all, fields(data_root = %data_root.display()))]
     pub fn populate(&mut self, data_root: &Path) -> Result<BuildStats> {
-        let mut stats = BuildStats::default();
-        let sources = all_sources();
-        if sources.is_empty() {
-            return Err(EngineError::Other("no source registered".into()));
-        }
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| EngineError::other(format!("begin populate tx: {e}")))?;
-        let mut source_errors: Vec<EngineError> = Vec::new();
-        let mut file_error_count: usize = 0;
-        for source in sources {
-            match source.load(data_root) {
-                Ok(outcome) => {
-                    for issue in outcome.issues {
-                        tracing::warn!(
-                            source = %issue.source_id,
-                            path = %issue.path.display(),
-                            error = %issue.message,
-                            "source file load failed — 跳过该文件"
-                        );
-                        stats.errors += 1;
-                        file_error_count += 1;
-                        stats.issues.push(issue);
-                    }
-                    for r in outcome.results {
-                        stats.banks += 1;
-                        insert_load_result(
-                            &tx,
-                            &r,
-                            &mut stats.questions,
-                            &mut stats.cards,
-                            &mut stats.errors,
-                        )?;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        source = source.id(),
-                        path = %data_root.display(),
-                        error = %e,
-                        "source load failed — 跳过该 source"
-                    );
-                    source_errors.push(e);
-                    stats.errors += 1;
-                    stats.issues.push(LoadIssue {
-                        source_id: source.id().to_string(),
-                        path: data_root.to_path_buf(),
-                        message: source_errors
-                            .last()
-                            .map(|e| e.to_string())
-                            .unwrap_or_default(),
-                    });
-                }
-            }
-        }
+        let stats = populate_in_tx(&tx, data_root)?;
         tx.commit()
             .map_err(|e| EngineError::other(format!("commit populate: {e}")))?;
-        // 一个 bank 都没进来 **且** 有错误 → 整体失败(不能静默产出 0 题索引)。
-        // 失败原因优先级:文件级失败(用户看得见的现象)> source 级 schema 错误。
-        if stats.banks == 0 && stats.errors > 0 {
-            if file_error_count > 0 {
-                return Err(EngineError::other(format!(
-                    "0 个 bank 入库,{file_error_count} 个文件加载失败(首个:{})",
-                    stats
-                        .issues
-                        .iter()
-                        .find(|i| !i.message.is_empty())
-                        .map(|i| i.message.as_str())
-                        .unwrap_or("(无详情)")
-                )));
-            }
-            if let Some(first) = source_errors.into_iter().next() {
-                return Err(first);
-            }
-        }
         Ok(stats)
     }
 
@@ -384,6 +323,105 @@ impl IndexBuilder {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// 清空四张索引表 —— **复用调用方的事务**(不自行 commit)。
+///
+/// 拆出来是为了让 `rebuild` 能把「清空 + 填充」放进同一个事务(H2):
+/// 清空一旦独立提交,后续填充失败就会在磁盘上留下一个空库。
+fn truncate_in_tx(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute("DELETE FROM q", [])
+        .map_err(|e| EngineError::other(format!("delete q: {e}")))?;
+    tx.execute("DELETE FROM q_fts", [])
+        .map_err(|e| EngineError::other(format!("delete q_fts: {e}")))?;
+    tx.execute("DELETE FROM card", [])
+        .map_err(|e| EngineError::other(format!("delete card: {e}")))?;
+    tx.execute("DELETE FROM card_fts", [])
+        .map_err(|e| EngineError::other(format!("delete card_fts: {e}")))?;
+    Ok(())
+}
+
+/// 填充索引内容 —— **复用调用方的事务**(不自行 commit)。
+///
+/// 「整体失败」的判定放在这里(而不是 commit 之后):`rebuild` 依赖它把
+/// 「清空 + 填充」变成一个原子操作 —— 填充失败时事务回滚,旧索引原样保留(H2)。
+///
+/// 错误语义(P0-1,见 `IndexBuilder::populate`):
+/// - **文件级**失败 → 记 issue,**继续**处理其余文件
+/// - **source 级**失败 → 记 issue,继续下一个 source
+/// - **一个 bank 都没进来且有错误** → 整体失败(返回 Err)
+fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> {
+    let mut stats = BuildStats::default();
+    let sources = all_sources();
+    if sources.is_empty() {
+        return Err(EngineError::Other("no source registered".into()));
+    }
+    let mut source_errors: Vec<EngineError> = Vec::new();
+    let mut file_error_count: usize = 0;
+    for source in sources {
+        match source.load(data_root) {
+            Ok(outcome) => {
+                for issue in outcome.issues {
+                    tracing::warn!(
+                        source = %issue.source_id,
+                        path = %issue.path.display(),
+                        error = %issue.message,
+                        "source file load failed — 跳过该文件"
+                    );
+                    stats.errors += 1;
+                    file_error_count += 1;
+                    stats.issues.push(issue);
+                }
+                for r in outcome.results {
+                    stats.banks += 1;
+                    insert_load_result(
+                        tx,
+                        &r,
+                        &mut stats.questions,
+                        &mut stats.cards,
+                        &mut stats.errors,
+                    )?;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    source = source.id(),
+                    path = %data_root.display(),
+                    error = %e,
+                    "source load failed — 跳过该 source"
+                );
+                source_errors.push(e);
+                stats.errors += 1;
+                stats.issues.push(LoadIssue {
+                    source_id: source.id().to_string(),
+                    path: data_root.to_path_buf(),
+                    message: source_errors
+                        .last()
+                        .map(|e| e.to_string())
+                        .unwrap_or_default(),
+                });
+            }
+        }
+    }
+    // 一个 bank 都没进来 **且** 有错误 → 整体失败(不能静默产出 0 题索引)。
+    // 失败原因优先级:文件级失败(用户看得见的现象)> source 级 schema 错误。
+    if stats.banks == 0 && stats.errors > 0 {
+        if file_error_count > 0 {
+            return Err(EngineError::other(format!(
+                "0 个 bank 入库,{file_error_count} 个文件加载失败(首个:{})",
+                stats
+                    .issues
+                    .iter()
+                    .find(|i| !i.message.is_empty())
+                    .map(|i| i.message.as_str())
+                    .unwrap_or("(无详情)")
+            )));
+        }
+        if let Some(first) = source_errors.into_iter().next() {
+            return Err(first);
+        }
+    }
+    Ok(stats)
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -1559,6 +1597,234 @@ mod tests {
         assert!(
             plan.contains("idx_nqstem"),
             "nqstem 查询应走索引,实际计划:{plan}"
+        );
+    }
+
+    // ================ H2(R-023):rebuild 失败不得留下空索引 ================
+
+    /// 磁盘上索引的现状 —— **新开一个连接**读,不依赖任何内存态。
+    ///
+    /// H2 的契约是关于**磁盘上的索引**的,所以验证必须从新连接读:
+    /// builder 自己手里的连接看不到「另一个进程/上一次运行」写下的状态。
+    fn on_disk_q_rows(db: &Path) -> Vec<(String, String)> {
+        let b = IndexBuilder::open(db).unwrap();
+        let conn = b.connection();
+        let mut stmt = conn
+            .prepare("SELECT id, question FROM q ORDER BY id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    /// 磁盘上 `q_fts` 的行数 —— 与 `q` 必须一一对应(P1-1 的不变量)。
+    fn on_disk_fts_rows(db: &Path) -> i64 {
+        let b = IndexBuilder::open(db).unwrap();
+        b.connection()
+            .query_row("SELECT COUNT(*) FROM q_fts", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// H2:`rebuild` 的破坏段(truncate)与填充段(populate)必须在**同一个事务**里。
+    ///
+    /// 修复前:`rebuild` = init_schema → truncate(**独立事务,已提交**)→ populate(可能失败)。
+    /// truncate 一提交,索引就空了;populate 随后失败 → `rebuild` 返回 Err,
+    /// 但磁盘上留下的是一个**空库**。GUI 的 watcher 在题库文件写到一半时触发 rebuild,
+    /// 用户就得到一个「能搜 → 突然什么都搜不到」的索引。
+    ///
+    /// 契约:rebuild 失败 → **旧索引原样保留**(行数 + 内容都不变)。
+    #[test]
+    fn failed_rebuild_keeps_previous_index_intact() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(&crawl).unwrap();
+        std::fs::write(
+            banks.join("a.json"),
+            r#"{"meta":{"title":"A"},"questions":[{"id":"keep-1","number":1,"type":"single","question":"原有题干","answerKeys":["A"]}]}"#,
+        )
+        .unwrap();
+
+        let db = dir.path().join("index.db");
+        {
+            let mut b = IndexBuilder::open(&db).unwrap();
+            b.rebuild(dir.path()).expect("首次 rebuild 应成功");
+            assert_eq!(b.stats().unwrap().questions, 1, "先建出 1 题的索引");
+        }
+
+        // data_root 坏掉:两个 source 的目录都没了 → source 级失败 → rebuild 整体失败。
+        // (真实场景:watcher 在题库目录被搬走/重建时触发了 rebuild。)
+        std::fs::remove_dir_all(&banks).unwrap();
+        std::fs::remove_dir_all(&crawl).unwrap();
+
+        {
+            let mut b = IndexBuilder::open(&db).unwrap();
+            b.rebuild(dir.path())
+                .expect_err("data_root 不可用 → rebuild 必须失败");
+        }
+
+        // 关键断言:**新开一个连接**看磁盘上的库 —— 失败后旧索引必须原样还在。
+        let rows = on_disk_q_rows(&db);
+        assert_eq!(
+            rows,
+            vec![("keep-1".to_string(), "原有题干".to_string())],
+            "失败的 rebuild 不得把磁盘上的索引清空"
+        );
+        assert_eq!(on_disk_fts_rows(&db), 1, "FTS 索引也必须原样保留");
+    }
+
+    /// H2 的第二条触发路径:**文件级**失败(题库 JSON 写到一半 / 格式坏了)。
+    ///
+    /// 这是 GUI watcher 最常见的场景 —— 它不知道文件是不是写完了。
+    /// 修复前同样留下空库。
+    #[test]
+    fn failed_rebuild_with_malformed_bank_keeps_previous_index_intact() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        std::fs::write(
+            banks.join("a.json"),
+            r#"{"meta":{"title":"A"},"questions":[{"id":"keep-1","number":1,"type":"single","question":"原有题干","answerKeys":["A"]}]}"#,
+        )
+        .unwrap();
+
+        let db = dir.path().join("index.db");
+        {
+            let mut b = IndexBuilder::open(&db).unwrap();
+            b.rebuild(dir.path()).expect("首次 rebuild 应成功");
+        }
+
+        // 文件写坏了 → 文件级失败 → 0 bank + 有错误 → 整体失败
+        std::fs::write(banks.join("a.json"), "{ broken json").unwrap();
+
+        {
+            let mut b = IndexBuilder::open(&db).unwrap();
+            let err = b
+                .rebuild(dir.path())
+                .expect_err("文件级失败 → rebuild 必须失败");
+            assert!(err.to_string().contains("文件加载失败"), "err: {err}");
+        }
+
+        let rows = on_disk_q_rows(&db);
+        assert_eq!(
+            rows,
+            vec![("keep-1".to_string(), "原有题干".to_string())],
+            "文件级失败同样不得把磁盘上的索引清空"
+        );
+        assert_eq!(on_disk_fts_rows(&db), 1, "FTS 索引也必须原样保留");
+    }
+
+    /// H2 的另一半契约:成功的 rebuild 必须**完全替换**内容 —— 上一版的题不能残留。
+    ///
+    /// 与 `failed_rebuild_*` 互补:一条钉住「失败不留空库」,一条钉住「成功不留旧行」。
+    /// 两条合起来才完整描述 rebuild 的原子性。
+    #[test]
+    fn successful_rebuild_replaces_previous_content() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        std::fs::write(
+            banks.join("old.json"),
+            r#"{"meta":{"title":"旧"},"questions":[{"id":"old-1","number":1,"type":"single","question":"旧题干","answerKeys":["A"]}]}"#,
+        )
+        .unwrap();
+
+        let db = dir.path().join("index.db");
+        let mut b = IndexBuilder::open(&db).unwrap();
+        b.rebuild(dir.path()).expect("首次 rebuild");
+        assert_eq!(b.stats().unwrap().questions, 1);
+
+        // 换成另一份题库:旧文件删掉,新文件加进来
+        std::fs::remove_file(banks.join("old.json")).unwrap();
+        std::fs::write(
+            banks.join("new.json"),
+            r#"{"meta":{"title":"新"},"questions":[{"id":"new-1","number":1,"type":"single","question":"新题干","answerKeys":["B"]}]}"#,
+        )
+        .unwrap();
+
+        b.rebuild(dir.path()).expect("第二次 rebuild");
+
+        let s = b.stats().unwrap();
+        assert_eq!(s.questions, 1, "上一版的行不能残留(应为新库的 1 题)");
+        assert_eq!(s.banks, 1);
+        let rows = on_disk_q_rows(&db);
+        assert_eq!(
+            rows,
+            vec![("new-1".to_string(), "新题干".to_string())],
+            "成功的 rebuild 必须完全替换内容"
+        );
+        assert_eq!(on_disk_fts_rows(&db), 1, "FTS 也不能残留上一版的行");
+    }
+
+    /// `populate()` 的错误语义回归护栏:整体失败(0 bank + 有错误)时**不得**动既有行。
+    ///
+    /// `populate` 是 public、语义是「不清空,增量插入」—— 整体失败时既有的题必须还在。
+    /// 这条守的是 H2 的修复没有顺手把 `populate` 改成「先清空再填」。
+    #[test]
+    fn populate_overall_failure_keeps_existing_rows() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        std::fs::write(
+            banks.join("a.json"),
+            r#"{"meta":{"title":"A"},"questions":[{"id":"keep-1","number":1,"type":"single","question":"原有题干","answerKeys":["A"]}]}"#,
+        )
+        .unwrap();
+
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        b.init_schema().unwrap();
+        b.populate(dir.path()).expect("首次 populate");
+        assert_eq!(b.stats().unwrap().questions, 1);
+
+        // 把题库文件写坏 → 0 bank + 文件级错误 → 整体失败
+        std::fs::write(banks.join("a.json"), "{ broken").unwrap();
+        let err = b.populate(dir.path()).expect_err("0 题入库必须报错");
+        assert!(err.to_string().contains("文件加载失败"), "err: {err}");
+
+        // 既有行必须还在(populate 不清空,失败也不该清空)
+        assert_eq!(
+            b.stats().unwrap().questions,
+            1,
+            "populate 失败不得清掉既有行"
+        );
+    }
+
+    /// `populate()` 的错误语义回归护栏:**source 级**失败要记成 issue,
+    /// 且**不能**拖垮其他 source —— 有 bank 进来就算整体成功。
+    ///
+    /// 这里 `crawl/` 缺失 → CrawlCardsSource 整体失败(Schema);`banks/` 正常 → 题库照常入库。
+    #[test]
+    fn source_level_failure_is_recorded_and_other_sources_continue() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        // 故意不建 crawl/ → CrawlCardsSource 整体失败
+        std::fs::write(
+            banks.join("a.json"),
+            r#"{"meta":{"title":"A"},"questions":[{"id":"q1","number":1,"type":"single","question":"题干","answerKeys":["A"]}]}"#,
+        )
+        .unwrap();
+
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        let stats = b.rebuild(dir.path()).expect("有 bank 进来就不算整体失败");
+
+        assert_eq!(stats.banks, 1, "健康 source 的数据必须照常入库");
+        assert_eq!(stats.questions, 1);
+        assert_eq!(stats.errors, 1, "source 级失败要计 1 个错误");
+        assert_eq!(stats.issues.len(), 1, "source 级失败要记 1 条 issue");
+        assert_eq!(
+            stats.issues[0].source_id, "crawl_cards",
+            "issue 应指向整体失败的那个 source"
+        );
+        assert_eq!(
+            b.stats().unwrap().questions,
+            1,
+            "DB 里应有健康 source 的 1 题"
         );
     }
 }
