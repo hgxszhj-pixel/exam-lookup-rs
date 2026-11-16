@@ -209,7 +209,7 @@ fn load_one_card_file(
         // _src = 语料库定义句(来源说明)—— **不进 tags**:
         // tags 是分类命名空间(章节 / 书名),混入归属说明会污染 tag 展示与卡片检索。
         // 全文保留:旧实现截断到 60 字,那是为了给 tag 控长度,现在有独立字段就不必截了。
-        let source_note = raw
+        let source_note = raw_card
             .src
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -477,7 +477,11 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("缺少问题")),
             "跳过畸形卡片必须留痕,不能静默丢弃:issues = {:?}",
-            outcome.issues.iter().map(|i| &i.message).collect::<Vec<_>>()
+            outcome
+                .issues
+                .iter()
+                .map(|i| &i.message)
+                .collect::<Vec<_>>()
         );
     }
 

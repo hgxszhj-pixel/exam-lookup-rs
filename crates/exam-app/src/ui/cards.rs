@@ -16,11 +16,11 @@ pub fn CardsPage() -> Element {
     let mut query = use_signal(String::new);
     let mut hits: Signal<Vec<exam_engine::CardHit>> = use_signal(Vec::new);
     let mut error = use_signal(|| Option::<String>::None);
-    /// 搜索中(请求已发出,结果还没回来)。
+    // 搜索中(请求已发出,结果还没回来)。
     let mut searching = use_signal(|| false);
-    /// 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
+    // 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
     let mut gen = use_signal(|| 0u64);
-    /// 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
+    // 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
     let executor = use_hook(|| {
         let st = state.clone();
         SearchExecutor::spawn("cards-search", move |q| st.search_cards(q, 32))
@@ -166,9 +166,6 @@ mod ssr_tests {
         let html = render_with_state(fixture_state());
         assert!(html.contains("背题卡片"), "页面标题必须存在");
         assert!(html.contains("search-input"), "搜索框必须存在");
-        assert!(
-            html.contains("在搜索框输入关键词"),
-            "空态提示必须存在"
-        );
+        assert!(html.contains("在搜索框输入关键词"), "空态提示必须存在");
     }
 }

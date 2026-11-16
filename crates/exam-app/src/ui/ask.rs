@@ -123,14 +123,15 @@ pub fn AskPage() -> Element {
     let mut query = use_signal(String::new);
     let mut hits: Signal<Vec<exam_engine::SearchHit>> = use_signal(Vec::new);
     let mut error = use_signal(|| Option::<String>::None);
-    /// 搜索中(请求已发出,结果还没回来)。
+    // 搜索中(请求已发出,结果还没回来)。
     let mut searching = use_signal(|| false);
-    /// 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
+    // 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
     let mut gen = use_signal(|| 0u64);
-    /// 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
+    // 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
     let executor = use_hook(|| {
         let st = state.clone();
-        SearchExecutor::spawn("ask-search", move |q| st.search(q, None, 16)).map_err(|e| e.to_string())
+        SearchExecutor::spawn("ask-search", move |q| st.search(q, None, 16))
+            .map_err(|e| e.to_string())
     });
 
     rsx! {
@@ -280,13 +281,31 @@ mod search_tests {
     /// 阻塞等一个 oneshot 结果(测试里没有 async runtime)。
     ///
     /// `Ok(Some(v))` = 拿到结果;`Ok(None)` = 发送端被丢弃(请求作废)。
+    ///
+    /// **不能用 `oneshot::try_recv` 轮询**:`futures_channel` 的 oneshot 只有两个终态
+    /// (值 / 取消),`try_recv` 在"值还没到"时同样返回 `Err(Canceled)` —— 分不清
+    /// "还没好"和"被作废",于是每次轮询都误判成取消。这里改为直接 poll Future,
+    /// 用 `Poll::Pending` 表示"还没到",`Poll::Ready(Err(_))` 才表示"发送端被丢弃"。
     fn recv_blocking<T>(mut rx: oneshot::Receiver<T>) -> Result<Option<T>, String> {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct NoopWaker;
+        impl Wake for NoopWaker {
+            fn wake(self: Arc<Self>) {}
+        }
+
+        let waker = Waker::from(Arc::new(NoopWaker));
+        let mut cx = Context::from_waker(&waker);
         for _ in 0..2000 {
-            match rx.try_recv() {
-                Ok(v) => return Ok(v),
-                Err(oneshot::Canceled) => return Err("接收端已取消".into()),
+            match Pin::new(&mut rx).poll(&mut cx) {
+                Poll::Ready(Ok(v)) => return Ok(Some(v)),
+                // 发送端被丢弃且没发值 = 本次请求被更新的请求取代
+                Poll::Ready(Err(_)) => return Ok(None),
+                Poll::Pending => std::thread::sleep(Duration::from_millis(2)),
             }
-            std::thread::sleep(Duration::from_millis(2));
         }
         Err("等待超时".into())
     }
@@ -337,7 +356,13 @@ mod search_tests {
         }
         let out = recv_blocking(last.expect("至少提交过一次")).expect("等结果");
 
-        assert_eq!(out.as_deref(), Some("q4"), "应当以最后一次输入为准");
+        // `recv_blocking` → `Result<Option<Result<String,String>>, String>`:
+        // 外层 Err = 接收失败;None = 请求被作废;内层 Err = 查询失败。
+        assert_eq!(
+            out.expect("请求不应被作废").expect("查询应当成功").as_str(),
+            "q4",
+            "应当以最后一次输入为准"
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
@@ -348,12 +373,11 @@ mod search_tests {
     /// 被更新的请求取代的旧请求必须**作废**,不能回填过期结果。
     #[test]
     fn superseded_request_is_cancelled() {
-        let ex = SearchExecutor::spawn_with_debounce(
-            "test-search",
-            Duration::from_millis(40),
-            |q| Ok::<_, String>(q.to_string()),
-        )
-        .expect("启动搜索线程");
+        let ex =
+            SearchExecutor::spawn_with_debounce("test-search", Duration::from_millis(40), |q| {
+                Ok::<_, String>(q.to_string())
+            })
+            .expect("启动搜索线程");
 
         let first = ex.submit("first".into());
         let second = ex.submit("second".into());
@@ -364,8 +388,12 @@ mod search_tests {
             "被取代的请求应当作废(拿到 None),而不是回填一个过期的结果"
         );
         assert_eq!(
-            recv_blocking(second).expect("等结果").as_deref(),
-            Some("second")
+            recv_blocking(second)
+                .expect("等结果")
+                .expect("请求不应被作废")
+                .expect("查询应当成功")
+                .as_str(),
+            "second"
         );
     }
 }
@@ -409,9 +437,6 @@ mod ssr_tests {
     fn ask_page_does_not_pretend_no_hit_while_searching() {
         // 搜索进行中不应该显示「无命中」—— 那是旧实现(同步查)的误导性空态。
         let html = render_with_state(fixture_state());
-        assert!(
-            !html.contains("无命中"),
-            "初始态不该显示「无命中」"
-        );
+        assert!(!html.contains("无命中"), "初始态不该显示「无命中」");
     }
 }

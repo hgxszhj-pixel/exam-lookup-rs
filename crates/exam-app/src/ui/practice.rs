@@ -92,7 +92,9 @@ fn map_practice_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<PracticeQues
         // `q.type` 存的是 `QuestionType::as_str()`
         // ("single"/"multiple"/"judge"/"fill"/"unknown"),
         // 判题要按题型分语义,必须把它取出来。
-        qtype: QuestionType::from_str_loose(r.get::<_, Option<String>>(4)?.as_deref().unwrap_or("")),
+        qtype: QuestionType::from_str_loose(
+            r.get::<_, Option<String>>(4)?.as_deref().unwrap_or(""),
+        ),
     })
 }
 
@@ -105,10 +107,15 @@ fn load_practice_batch(
     limit: usize,
 ) -> Result<PracticeBatch, String> {
     let mut stmt = conn
-        .prepare("SELECT id, src, question, answer, type FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2")
+        .prepare(
+            "SELECT id, src, question, answer, type FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2",
+        )
         .map_err(|e| format!("prepare 失败:{e}"))?;
     let rows = stmt
-        .query_map(rusqlite::params![limit as i64, offset as i64], map_practice_question)
+        .query_map(
+            rusqlite::params![limit as i64, offset as i64],
+            map_practice_question,
+        )
         .map_err(|e| format!("查询失败:{e}"))?;
 
     let mut questions = Vec::new();
@@ -169,8 +176,20 @@ struct PracticeUi {
     last_action: Signal<Option<String>>,
 }
 
+impl PracticeUi {
+    /// 题库总题数(读 signal)。
+    fn total(&self) -> usize {
+        *self.total.read()
+    }
+
+    /// 当前批次在题库里的起始偏移。
+    fn offset(&self) -> usize {
+        *self.offset.read()
+    }
+}
+
 /// 载入一批练习题并更新 UI 状态(UI 线程调用)。
-fn load_batch(state: &AppState, offset: usize, ui: PracticeUi) {
+fn load_batch(state: &AppState, offset: usize, mut ui: PracticeUi) {
     let guard = match state.conn() {
         Ok(g) => g,
         Err(e) => {
@@ -195,7 +214,11 @@ fn load_batch(state: &AppState, offset: usize, ui: PracticeUi) {
             let mut msg = if n == 0 {
                 "题库为空".to_string()
             } else {
-                format!("加载 {n} 题(第 {}-{} / 共 {total} 题)", offset + 1, offset + n)
+                format!(
+                    "加载 {n} 题(第 {}-{} / 共 {total} 题)",
+                    offset + 1,
+                    offset + n
+                )
             };
             if batch.failed > 0 {
                 msg.push_str(&format!(
@@ -221,15 +244,15 @@ fn load_batch(state: &AppState, offset: usize, ui: PracticeUi) {
 #[component]
 pub fn PracticePage() -> Element {
     let state = use_context::<AppState>();
-    let mut questions: Signal<Vec<PracticeQuestion>> = use_signal(Vec::new);
+    let questions: Signal<Vec<PracticeQuestion>> = use_signal(Vec::new);
     let mut idx: Signal<usize> = use_signal(|| 0usize);
     let mut picked: Signal<Option<String>> = use_signal(|| Option::<String>::None);
     let mut score: Signal<(usize, usize)> = use_signal(|| (0usize, 0usize));
     let mut exit = use_signal(|| false);
     let mut last_action = use_signal(|| Option::<String>::None);
     // 批次窗口:L6 —— 题目有序、可翻页,不再是固定的前 20 题。
-    let mut total: Signal<usize> = use_signal(|| 0usize);
-    let mut offset: Signal<usize> = use_signal(|| 0usize);
+    let total: Signal<usize> = use_signal(|| 0usize);
+    let offset: Signal<usize> = use_signal(|| 0usize);
 
     let ui = PracticeUi {
         questions,
@@ -693,11 +716,7 @@ mod batch_tests {
             visited.push(off);
             off = next_offset(off, limit, total);
         }
-        assert_eq!(
-            visited,
-            vec![0, 20, 40, 60, 80],
-            "窗口必须一路往后走"
-        );
+        assert_eq!(visited, vec![0, 20, 40, 60, 80], "窗口必须一路往后走");
         assert_eq!(off, 0, "走到末尾要绕回 0 —— 否则用户永远练不到后面的题");
     }
 
