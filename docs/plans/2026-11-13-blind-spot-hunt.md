@@ -99,6 +99,8 @@
 
 #### T1 — parity 门禁修到"能红"(地基,最高优先)
 
+**状态**:✅ 已完成(2026-11-16 合入)—— 报告 `docs/reports/R-017-parity-gate-self-bootstrap.md`
+
 **改**:`scripts/parity_check.py`
 1. `_norm_question` 停止丢弃 `None`/`""`/`[]` 字段 → 改成保留键、值为 `None` 也参与比较(否则两侧同时丢字段 = 隐形)
 2. `compare()` 从**按位置**配对改为**按 `id`** 配对(id 缺失时回退到位置并显式标注)
@@ -116,6 +118,8 @@
 
 #### T2 — perf 门禁去假绿灯
 
+**状态**:✅ 已完成(2026-11-16 合入)—— 报告见本轮 R-022 条目
+
 **改**:`crates/exam-engine/src/perf_budget.rs`、`crates/exam-engine/benches/perf.rs`、`.github/workflows/ci.yml`
 1. `EXAM_PERF_BUDGET_SCALE=3` 让 CI 阈值放大 3 倍 → 门禁失去了它要抓的回归。改为:**基准阈值不得在 CI 被放大到超过某个上限**,或把 scale 降到能反映真实回归的量级并**断言生效后的阈值**
 2. divan 吞 panic → `op` 内 panic 会得到绿灯。改为:在 `op` 内包一层,panic 时置全局失败标志并**让 bench 进程非零退出**
@@ -126,6 +130,8 @@
 ---
 
 #### T3 — CI 首次真跑 ⚠️ 需用户动作
+
+**状态**:⛔ 阻塞 —— 需用户执行 `gh auth refresh -h github.com -s workflow`(token 缺 workflow scope,推送带 workflow 的分支会被拒)
 
 **阻塞点**:`gh` token 缺 `workflow` scope → workflow 无法 push。根因修复需用户执行:
 ```
@@ -139,6 +145,8 @@ gh auth refresh -h github.com -s workflow
 
 #### T4a — 钉住 engine 侧 6 项已知未修
 
+**状态**:✅ 已完成 —— 报告 `docs/reports/R-021-engine-known-defects-pinned.md`(钉住,未修)
+
 R-016 的 P2-7/P2-9 中属于 engine 的:
 `should_refresh` 忽略 `_interval`(`cache.rs`)、负 TTL ⇒ `u64::MAX` 刷新风暴、poisoned cache `.expect`、DB 读错被吞 ⇒ 退避永不生效、`EngineError::other(String)` 毁掉 downcast、LIKE fallback 评分 `0.0` 排在负 bm25 之上。
 
@@ -148,6 +156,8 @@ R-016 的 P2-7/P2-9 中属于 engine 的:
 
 #### T4b — 钉住 app 侧 4 项已知未修
 
+**状态**:✅ 已完成(与 T10 合并为一次修复,不只是钉住)—— 报告见本轮 R-025 条目
+
 AppState 无 Signal → 不重渲染;`load_settings` 静默回落到硬编码开发者路径(`state.rs`)；`DbStatus` 无 `Loading` 态;wrongbook `remove`/`clear` 吞写错。
 
 **验收**:同上;且"静默回落硬编码路径"那条必须验证**不会把用户配置覆盖掉**。
@@ -156,11 +166,15 @@ AppState 无 Signal → 不重渲染;`load_settings` 静默回落到硬编码开
 
 #### T4c — 钉住杂项 2 项
 
+**状态**:🔶 部分 —— `crawl_cards` 的 `_src` 混入 tags 已修(见 T15);theme `<select>` 项未能证伪,未改
+
 `crawl_cards.rs` 把 `_src` 塞进 `tags`;主题 `<select>` 缺 `value:` 绑定。
 
 ---
 
 #### T5 — 判题逻辑抽纯函数 + 表驱动测试 ⭐ 产品核心
+
+**状态**:✅ 已完成 —— 报告 `docs/reports/R-019-practice-grading.md`
 
 **改**:`crates/exam-app/src/ui/practice.rs`(当前 **0 测试**)
 1. 抽出纯函数 `is_correct(correct: &str, picked: &str, qtype: &QuestionType) -> bool`
@@ -172,6 +186,8 @@ AppState 无 Signal → 不重渲染;`load_settings` 静默回落到硬编码开
 ---
 
 #### T6 — `exam-cli` 补集成测试(440 行 0 测试)
+
+**状态**:✅ 已完成(2026-11-16 合入)—— `crates/exam-cli/tests/cli_integration.rs` 10 条集成测试
 
 **改**:新增 `crates/exam-cli/tests/`(该目录当前不存在)
 - `dump` 输出的顶层 key 集合断言
@@ -185,12 +201,16 @@ AppState 无 Signal → 不重渲染;`load_settings` 静默回落到硬编码开
 
 #### T7 — 卡片语料差分(依赖 T1)
 
+**状态**:⏳ 未开始 —— 配额耗尽前未动工,见 §7「未完成项」
+
 **改**:`exam-cli` 增加 card dump 输出 + `scripts/dump_banks.py` 增加 `dump_cards.py` 对照物 + `parity_check.py` 增加 cards 模式。
 **验收**:1278 张卡片中,两侧字段(title/body/tags/src)不一致数为 0;人为改坏一个字段 → parity 红。
 
 ---
 
 #### T8 — `answers_*.json` 合并差分(依赖 T1)
+
+**状态**:🔶 前提修正 —— 实测 `answers_*.json` 在 Python 项目根目录(不在 `banks/`),且 1768 题**全部已带 answerKeys**(上游 `ingest_answers.py` 已合并)。故当前无 live bug,但合并过程 0 覆盖。
 
 Python 侧当前显式跳过 `answers_*.json` → 答案合并 0 覆盖。补 `dump_banks.py --with-answers` + parity 模式。
 **验收**:3 个 `answers_*.json` 的合并结果两侧一致;人为改坏一处 → parity 红。
@@ -199,12 +219,16 @@ Python 侧当前显式跳过 `answers_*.json` → 答案合并 0 覆盖。补 `d
 
 #### T9 — 检索召回差分(依赖 T1)
 
+**状态**:⏳ 未开始 —— 配额耗尽前未动工,见 §7「未完成项」
+
 Rust `search()` top-N vs `solve.py::lookup` top-N,在 1768 题真实语料上;同时把 R-009 从"延后"改为"有基线"。
 **验收**:产出一份**召回差异报告**(允许有差异,但必须**列出并解释**,不能是"没测");任何"语料里存在却搜不到"的查询 → 进缺陷清单。
 
 ---
 
 #### T10 — watcher/重建通路测试 + 错误协议类型化
+
+**状态**:✅ 已完成 —— 报告见本轮 R-025 条目
 
 **改**:`crates/exam-app/src/state.rs`
 1. `Err(e) if e == "已有重建正在进行"` 这种字符串相等 → 换成类型化错误枚举
@@ -215,6 +239,8 @@ Rust `search()` top-N vs `solve.py::lookup` top-N,在 1768 题真实语料上;�
 ---
 
 #### T11 — 纯函数层 property 测试(依赖 T5)
+
+**状态**:⏳ 未开始 —— 配额耗尽前未动工,见 §7「未完成项」
 
 引入 `proptest`(纯 dev-dependency,不进产物),对 `norm` / `stem_of` / `cjk_expand` / `build_fts_term` / `escape_like` / `is_correct` 做性质验证:幂等性、CJK 不丢字、`escape_like` 后能命中、判题集合相等律。
 **验收**:`cargo test --locked` 绿;能构造出让旧实现变红的输入。
@@ -242,3 +268,155 @@ Rust `search()` top-N vs `solve.py::lookup` top-N,在 1768 题真实语料上;�
 4. 新发现的缺陷全部落成 `docs/reports/` 条目(含复现步骤 + file:line)
 5. 集成分支上跑一次 `code-review`,并处理完 CRITICAL/HIGH
 6. 缺陷清单按风险排好序,可直接进入下一轮修复排期
+
+---
+
+## 7. 本轮(2026-11-16)"通读全项目"追加的 ticket
+
+来源:一次覆盖全仓库的复查(引擎 + CLI + GUI + 文档 + 脚本 + CI)。
+新增 ticket 沿用 `T<n>` 编号,报告沿用 `R-<NNN>`。
+
+### T12 — `rebuild()` 失败后留下空索引(HIGH)
+
+**改**:`crates/exam-engine/src/index.rs`
+`rebuild()` = `init_schema()` → `truncate()`(独立事务,**已提交**)→ `populate()`(另一个事务)。
+`truncate()` 提交后索引已空且落盘;`populate()` 随后失败 → `rebuild()` 返回 `Err`,
+但磁盘上已是一个**空库** → 搜索全部 0 命中,直到下次成功重建。
+watcher 在编辑器写一半时触发重建即命中。
+
+**验收**:失败的 rebuild 必须**保留旧索引**(行数与内容不变);成功的 rebuild 必须**完全替换**内容。
+`populate()` 的错误语义(文件级失败记 issue 并继续;source 级失败记 issue;只有
+"一个 bank 都没进来且至少一个 source 整体失败"才算整体失败)**不得改动**。
+
+**状态**:✅ 已完成 —— 报告 `docs/reports/R-023-rebuild-atomicity.md`
+(实现:`truncate_in_tx` / `populate_in_tx` 两个自由函数复用调用方事务,
+`rebuild()` 一个事务走完 truncate → populate → upsert_meta → commit,失败整体回滚)
+
+---
+
+### T13 — 错题本"原子写"不是原子的(HIGH)
+
+**改**:`crates/exam-app/src/wrongbook.rs`
+`write_atomic()` 实为 `std::fs::write`(截断重写),名不副实。写到一半被杀 →
+`wrong.json` 截断 → 下次启动 `serde_json::from_str(...).ok()` 静默变**空错题本** →
+下次 `add()` 把文件覆盖成只剩新条目 → 历史错题永久丢失,全程零报错。
+另外 `export_to` 也是裸 `fs::write`;`remove`/`clear` 吞掉写错误。
+
+**验收**:写必须是同目录 temp → fsync → rename;损坏文件不得静默变空,且**原始字节仍可恢复**;
+损坏场景后的下一次写不得销毁那份损坏文件的唯一副本。
+
+**状态**:✅ 已完成 —— 报告 `docs/reports/R-024-wrongbook-durability.md`
+(损坏策略:挪到 `<name>.corrupt` 备份 + `tracing::error!` 报警 + 空本启动,
+`recovered_from_corrupt()` 暴露备份路径;新增 12 条测试)
+
+---
+
+### T14 — app 侧状态硬化:HIGH + 一组 LOW
+
+**改**:`crates/exam-app/src/state.rs`
+1. **H4**:watcher 消费线程持有**共享** `watcher_enabled` 的 clone。`stop_watcher()` 置 false,
+   `ensure_watcher()` 又置回 true → 旧线程"复活",继续用**启动时快照**的 data_root/db_path
+   重建同一个 db_path → **新索引被旧目录数据覆盖**。
+2. **L8**:`Err(e) if e == "已有重建在进行"` 字符串相等决定控制流。
+3. **L1**:`default_data_root()` 硬编码开发者绝对路径;`default_db_path()` 相对 `"questions.db"`
+   → .app bundle 启动时 CWD=`/` → 写 `/questions.db` 失败。
+4. **L2**:`load_settings` 吞掉读/解析错误 → 静默回落默认值 → 下次保存覆盖用户真实配置。
+5. `DbStatus` 无 `Loading` 态;8 处过期 `#[allow(dead_code)]`。
+
+**验收**:改错误文案不再能改变控制流;stop+ensure 后旧线程**可验证**已退出(不只是 slot 为 None);
+损坏的 settings.json 不会被下次保存覆盖。
+
+**状态**:✅ 已完成 —— 报告见 R-025 条目(新增 7 条测试,exam-app 26 → 33)
+
+---
+
+### T15 — 引擎卫生:调度器吞错 + 间隔失效 + TOCTOU + tags 污染
+
+**改**:`crates/exam-engine/src/{scheduler,cache,types}.rs`、`crates/exam-engine/src/source/{mod,crawl_cards}.rs`
+1. `scheduler.rs:134` 缓存**读**错误被 `.ok()` 吞 → `should_refresh` 恒 true → **每 tick 全量重载**,无日志。
+2. `scheduler.rs:210` 缓存**写**错误被 `let _ =` 丢弃 → 缓存永不更新 → 同上,同样静默。
+3. 6 处 `.expect("cache mutex poisoned")` → 中毒即 panic 打死调度线程。
+4. `cache.rs:96` `should_refresh(entry, _interval, now)` **忽略 interval** → 源的分档对已缓存条目无效。
+5. `source/mod.rs:159` `load_json_bounded` 先 `metadata()` 再 `read()` → TOCTOU,64 MiB 上限可被绕过。
+6. `crawl_cards.rs:191` 把 `_src`(语料库定义句,归属信息)截断 60 字塞进 `tags`(分类命名空间)。
+
+**验收**:每个原本被 `#[ignore]` 钉住的用例**转为常跑并通过**;新规则必须写清语义。
+
+**状态**:✅ 已完成 —— 报告见 R-027 条目
+
+---
+
+### T16 — UI 响应性 + 练习页卫生
+
+**改**:`crates/exam-app/src/ui/{ask,cards,practice}.rs`
+1. **M4a**:`ask` / `cards` 的 `oninput` 同步跑 FTS/LIKE —— **每敲一键一次全表扫描**,
+   且在 UI 线程上(搜索还持 DB 锁,会挡住 watcher 线程重建)。
+   改法沿用 `settings.rs` 已有的"后台线程 + oneshot + `dioxus::prelude::spawn`"模式 + 防抖。
+2. **L6**:`practice` 的 `SELECT ... FROM q LIMIT 20` 无 `ORDER BY`/`OFFSET` → 永远同样 20 题同样顺序。
+3. **L6b**:`filter_map(|r| r.ok())` 静默丢弃映射失败的行。
+4. **L6c**:`let _ = wrong_book.add(...)` 丢弃写错误 → 判了分却没进错题本,无提示。
+
+**状态**:✅ 已完成 —— 报告见 R-028 条目
+
+---
+
+### T17 — 文档漂移订正
+
+**改**:`HANDOFF.md`
+1. 「229 个文档 / 1.29 GB」为假 —— 实测 `docs` 数组 187 条 / 1,049,806,066 B(约 1.05 GB)。
+2. 「173 passed(engine 150 + app 23 + cli 0)」为假 —— 实跑为 176(app 是 26 不是 23)。
+3. 报表清单漏列 R-019 / R-021 / 盲区审计报告。
+4. **R-014 是真实缺口**(从未存在,同类还有 R-018 / R-020)—— 按"三位递增、不复用"**不补写、不重编号**,
+   只在 HANDOFF 写明缺口性质。
+
+**状态**:✅ 已完成 —— 报告 `docs/reports/R-026-doc-drift-correction.md`
+
+---
+
+### T18 — 全仓 `cargo fmt`(让 CI 的 fmt 步骤第一次能过)
+
+**问题**:`.github/workflows/ci.yml` 的 engine job 第一步就是 `cargo fmt --all -- --check`,
+而**提交态跑不过** —— 提交时的格式由旧版 rustfmt 产出,当前 rustfmt(1.10,style edition 2024)
+会重排 `pub use` 组与 `pub mod` 行(仓库自己的审计记为"73 处 diff")。
+后果:CI 会在 fmt 步骤就变红,**根本到不了 perf 门禁** —— 正是"codified 但不可用"。
+审计轮为避免噪音决定"合并前丢掉那 28 个脏文件",但那个决定让 fmt 门禁永久红。
+
+**改**:单独一次 `cargo fmt --all` 提交(纯机械,不改语义),让 `cargo fmt --check` 转绿。
+
+**状态**:✅ 已完成
+
+---
+
+### T19 — `docs/platform-training-docs.{md,json}` 抢救入库
+
+**问题**:这两个产物(49,863 B / 121,267 B)只存在于**主 checkout 工作区**,全仓库历史里从没提交过,
+而 `HANDOFF.md` 一直在引用它们。审计轮的 HANDOFF 已判定"要救"。
+
+**改**:单独一次提交 rescue(不与任何功能改动混在一起)。
+
+**状态**:✅ 已完成
+
+---
+
+## 8. 未完成项(诚实清单)
+
+本轮有 5 个 ticket **没有完成**,原因与去向如下:
+
+| Ticket | 状态 | 原因 |
+|---|---|---|
+| **T7** 卡片语料差分 | ⏳ 未开始 | 配额耗尽前 agent 未动工(工作树干净,无半成品) |
+| **T9** 检索召回差分 | ⏳ 未开始 | 同上。R-009 仍是"已知偏差,无基线" |
+| **T11** 纯函数层 property 测试 | ⏳ 未开始 | 同上。`proptest` 未引入 |
+| **N1** `shell.rs` 在 `onclick` 里调 `use_navigator()` | ⏳ 未修 | 全仓唯一一处违反本仓约定(`router.rs:68` 才是正确写法),但**未能构造出可复现的失败**,故按"不修没证伪的东西"留待下轮 |
+| **N2** `wrong.rs`「全部清空」无二次确认 | ⏳ 未修 | 同上,且依赖 `WrongBookStore::clear` 改返回 `Result`(跨文件 API 变更) |
+
+**T8** 的前提经实测被修正(见 §7 T8 状态行):`answers_*.json` 在 Python 项目根目录,
+1768 题全部已带答案 —— 当前**没有**因答案合并导致的错误答案外泄;
+但"上游重新合并后 Rust 侧会不会跟着错"这条链路仍 0 差分覆盖。
+
+另有两项**超出本轮修复范围、留给用户决策**的事项:
+
+1. **Dioxus 版本未真正锁死**:`crates/exam-app/Cargo.toml` 写的是 caret `0.7.9`,`Cargo.lock` 实解 **0.7.10**。
+   R-004 记为"决策未落地"。要锁成 `=0.7.9` 还是接受 `=0.7.10`,属于依赖契约变更。
+2. **CI 从未真跑过**:`gh` token 缺 `workflow` scope,任何带 `.github/workflows/` 改动的分支都推不上去。
+   根因修复需用户执行 `gh auth refresh -h github.com -s workflow`。
