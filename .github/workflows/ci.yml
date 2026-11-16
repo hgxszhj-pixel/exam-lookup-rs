@@ -86,12 +86,26 @@ jobs:
           workspaces: . -> target
 
       # 阈值来自 docs/reports/R-PERF.md,代码在 crates/exam-engine/src/perf_budget.rs。
-      # `--sample-size 10` 只影响 divan 自己的报表;**门禁自己的 21 次采样不受影响**
+      # `--sample-size 10` 只影响 divan 自己的报表;**门禁自己的 51 次采样不受影响**
       # (见 perf_budget.rs / benches/perf.rs 的 measure_ms)。
       #
-      # EXAM_PERF_BUDGET_SCALE=3:共享 runner 比开发机慢,统一放宽 3 倍。
-      # 非法值会退回 1.0(见 parse_scale)—— 缩放坏了不会让门禁失效。
+      # 2026-11-13 审计 T2:这里原来设 `EXAM_PERF_BUDGET_SCALE=3` ——
+      # 共享 runner 比开发机慢,于是把阈值统一放宽 3 倍(28 ms → 84 ms)。
+      # **那是一道假绿灯**:门禁要抓的回归(`RETURNING` upsert,实测 P25
+      # 33.3 ms)在 84 ms 的阈值下**被放过去了**(注入同样的变慢实测 rc=0)。
+      #
+      # 现在缩放系数被 `perf_budget::MAX_SCALE`(= 1.0)夹住:**阈值只许收紧,
+      # 不许放宽** —— 放宽就等于把门禁抓不住东西的那一档放过去。
+      # (非法值退回 1.0;请求值 > 1 会被夹到 1 并在 bench 输出里写明。)
+      #
+      # **共享 runner 的诚实代价**:绝对阈值是按开发机标定的,CI runner 比
+      # 开发机慢 >1.6× 时**这道 job 会误红** —— 那是「宁可误红,不可假绿」。
+      # 要解决它,该做的是换一台标定过的 runner,或者把门禁改成
+      # 「同一台 runner 上跟基准 commit 比」的相对比较门禁(后续 ticket),
+      # **不是**把 `EXAM_PERF_BUDGET_SCALE` 调大。
       - name: perf budget gate
         run: cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
         env:
-          EXAM_PERF_BUDGET_SCALE: "3"
+          # 1 = 不缩放。写成显式的 1 是为了让人看见这个旋钮的存在,
+          # 以及「它只能往 1 以下调」。
+          EXAM_PERF_BUDGET_SCALE: "1"

@@ -17,6 +17,23 @@
 //! 绝对耗时是硬件相关的 —— GitHub 共享 runner 比开发机慢 2~3 倍,
 //! 直接用开发机阈值会**必然**误红。缩放系数让 CI 能按 runner 调档,
 //! 而门禁本身的判定逻辑一点没变(仍然是「超过即红」)。
+//!
+//! ---
+//!
+//! **2026-11-13 审计 T2:两道假绿灯被封掉**
+//!
+//! 1. **缩放系数不许把阈值放大到门禁抓不住东西。**
+//!    CI 上曾经设 `EXAM_PERF_BUDGET_SCALE=3` —— 28 ms 的 `build_index`
+//!    阈值变成 **84 ms**,而这道门禁要抓的回归(`RETURNING` upsert,
+//!    实测 P25 **33.3 ms**)**被放过去了**(2026-11-13 复现:注入同样
+//!    的变慢后,CI 配置下门禁是**绿的**)。现在缩放被 [`MAX_SCALE`] 夹住:
+//!    **阈值只许收紧,不许放宽** —— 详见 [`MAX_SCALE`] 的注释。
+//! 2. **panic 必须变成失败,而不是「没测到」。**
+//!    divan 0.1.21 在 `thread_pool.rs::broadcast_task` 里 `catch_unwind`
+//!    掉 bench 的 panic 并把 catch 到的 `Err` **直接 drop** ——
+//!    「没测到」绝不能当成「测过了」。[`run_op`] 自己接住 panic,
+//!    门禁记失败 → 进程退出码 1;`benches/perf.rs` 的 `main` 还兜了
+//!    一层 `catch_unwind(divan::main)`(不拿 divan 的内部实现当契约)。
 
 use thiserror::Error;
 
@@ -27,14 +44,36 @@ pub struct PerfBudget {
     pub name: &'static str,
     /// 容忍上限(毫秒)。
     pub limit_ms: f64,
+    /// **已知回归版**(同一 op 的坏实现)的实测 P25 —— 门禁要抓的就是它。
+    ///
+    /// 2026-11-04 实测(R-PERF.md):修复后 P25 22.0 ms,写回 `RETURNING`
+    /// 的回归版 **33.3 ms**,阈值 28 ms 卡在两者中间。
+    /// 生效阈值必须**低于**这个值 —— 否则门禁就抓不住它了
+    /// (见 [`catches_known_regression`])。`None` = 没有已知的回归参照。
+    pub regression_ms: Option<f64>,
 }
 
 impl PerfBudget {
-    /// 按系数缩放阈值(给共享 CI runner 用)。
+    /// 按系数缩放阈值(**不夹紧** —— 想夹请用 [`PerfBudget::effective`]*)。
     pub fn scaled(self, scale: f64) -> Self {
         PerfBudget {
             name: self.name,
             limit_ms: self.limit_ms * scale,
+            regression_ms: self.regression_ms,
+        }
+    }
+
+    /// 缩放后的**生效阈值**(毫秒)—— 缩放已被 [`clamp_scale`] 夹住。
+    pub fn effective_limit_ms(&self, scale: f64) -> f64 {
+        self.limit_ms * clamp_scale(scale)
+    }
+
+    /// 缩放后的生效预算 —— 直接喂给 [`check`]。
+    pub fn effective(&self, scale: f64) -> PerfBudget {
+        PerfBudget {
+            name: self.name,
+            limit_ms: self.effective_limit_ms(scale),
+            regression_ms: self.regression_ms,
         }
     }
 }
@@ -133,6 +172,8 @@ pub fn median(samples: &[f64]) -> Option<f64> {
 }
 
 /// 解析缩放系数:非法 / 非正数 → 1.0(不缩放)。
+///
+/// 只负责「解析」;**夹紧**是 [`clamp_scale`] 的事(上限 [`MAX_SCALE`])。
 pub fn parse_scale(raw: &str) -> f64 {
     match raw.trim().parse::<f64>() {
         Ok(v) if v.is_finite() && v > 0.0 => v,
@@ -140,16 +181,108 @@ pub fn parse_scale(raw: &str) -> f64 {
     }
 }
 
-/// 从环境变量 `EXAM_PERF_BUDGET_SCALE` 读缩放系数,缺省 1.0。
+/// 缩放系数的上限 —— **1.0 = 阈值只许收紧,不许放宽**。
+///
+/// `EXAM_PERF_BUDGET_SCALE` 的本意是「换台更慢的机器时别误红」。
+/// 但阈值一旦被放大,门禁就**抓不住它要抓的那个回归**了:
+/// 28 ms 的 `build_index` 阈值 ×3 = **84 ms**,而 `RETURNING` 回归的
+/// 实测 P25 是 **33.3 ms** —— 在 CI 上**放过去了**(2026-11-13 审计 T2 复现:
+/// 注入同样的变慢,CI 配置下门禁是绿的)。
+///
+/// 一道抓不住自己要抓的回归的门禁,比没有门禁更坏 —— 它给人虚假的安全感。
+/// 所以缩放**只允许收紧**:
+/// - 机器更快 → 阈值可以调严(`EXAM_PERF_BUDGET_SCALE=0.5`);
+/// - 机器更慢 → 阈值**不许放宽**。该做的是换一台标定过的 runner,
+///   或者把门禁改成「同一台机器上跟基准比」(相对比较门禁),
+///   **不是**把阈值放大到门禁抓不住东西。
+///
+/// [`BUILD_INDEX`] 之所以敢这么严,是因为它的阈值是**卡在两个实测值中间**
+/// 标定出来的(修复后 22.0 ms / 回归版 33.3 ms / 阈值 28 ms)。
+pub const MAX_SCALE: f64 = 1.0;
+
+/// 把缩放系数夹进允许区间:上限 [`MAX_SCALE`];非法 / 非正 / NaN → 1.0。
+pub fn clamp_scale(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 1.0;
+    }
+    scale.min(MAX_SCALE)
+}
+
+/// 从环境变量 `EXAM_PERF_BUDGET_SCALE` 读缩放系数 —— **夹到 [`MAX_SCALE`]**,缺省 1.0。
 pub fn scale_from_env() -> f64 {
     std::env::var("EXAM_PERF_BUDGET_SCALE")
-        .map(|raw| parse_scale(&raw))
+        .map(|raw| clamp_scale(parse_scale(&raw)))
         .unwrap_or(1.0)
+}
+
+/// 环境变量里**请求**的缩放系数(未夹紧)—— 只用来在输出里说明
+/// 「请求被夹到了多少」。
+pub fn requested_scale_from_env() -> Option<f64> {
+    std::env::var("EXAM_PERF_BUDGET_SCALE")
+        .ok()
+        .map(|raw| parse_scale(&raw))
+}
+
+/// 门禁自检:这个生效阈值还抓得住「已知回归版」吗?
+///
+/// 抓不住 → 门禁**自己先失败**(而不是绿着跑完)——
+/// 一道抓不住自己要抓的回归的门禁,比没有门禁更坏。
+pub fn catches_known_regression(budget: &PerfBudget, effective_limit_ms: f64) -> bool {
+    match budget.regression_ms {
+        Some(regression_ms) => effective_limit_ms < regression_ms,
+        None => true,
+    }
+}
+
+/// 被测操作 panic 了。
+#[derive(Debug, Clone, PartialEq, Error)]
+#[error("op panic: {message}")]
+pub struct OpPanicked {
+    pub message: String,
+}
+
+/// 跑一次被测操作 —— 把 panic 变成一个**能判定的错误**。
+///
+/// **为什么需要它**:divan 会 `catch_unwind` 掉 bench 里的 panic
+/// (`thread_pool.rs::broadcast_task` 把 catch 到的 `Err` 直接 drop)。
+/// 「没测到」绝不能当成「测过了」—— 门禁必须把 panic 记成**失败**。
+///
+/// (2026-11-13 实测:divan 0.1.21 自己也会因为那个 `None` 样本再 panic
+/// 一次 → 进程退出码 101。但那是 divan 的**内部实现,不是契约** ——
+/// 门禁不能把「退出码非 0」这件事外包给第三方库的实现细节。)
+pub fn run_op<T>(op: impl FnOnce() -> T) -> Result<T, OpPanicked> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
+        Ok(v) => Ok(v),
+        Err(payload) => Err(OpPanicked {
+            // 注意 `&*payload` 而不是 `&payload`:后者会把 `Box<dyn Any + Send>`
+            // **unsize** 成 Box 自己的 vtable,downcast 永远失败
+            // (实测:panic!("boom") 的 payload 是 `&str`,不是 `Box<dyn Any>`)。
+            message: panic_message(&*payload),
+        }),
+    }
+}
+
+/// 从 panic payload 里取出可读的文本。
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
 }
 
 // -------- 预算表 --------
 //
 // 与 `docs/reports/R-PERF.md` §「Perf 预算(发版前 gate)」一一对应。
+
+/// `build_index` 的**已知回归版**(`RETURNING` upsert)实测 P25 ——
+///
+/// 门禁要抓的就是它(2026-11-04 实测,R-PERF.md)。生效阈值必须低于这个值,
+/// 否则这道门禁在 CI 上就抓不住它了(2026-11-13 审计 T2 复现:
+/// 阈值 ×3 = 84 ms > 33.3 ms → 回归版放过去 → 假绿灯)。
+pub const BUILD_INDEX_REGRESSION_MS: f64 = 33.3;
 
 /// `build_index` —— 200 题 + 200 问答 重建全索引。
 ///
@@ -168,16 +301,21 @@ pub fn scale_from_env() -> f64 {
 pub const BUILD_INDEX: PerfBudget = PerfBudget {
     name: "build_index",
     limit_ms: 28.0,
+    // 已知回归版(`RETURNING` upsert)的实测 P25 —— 门禁要抓的就是它。
+    // 生效阈值必须低于它(门禁每跑一次都自检这一条)。
+    regression_ms: Some(BUILD_INDEX_REGRESSION_MS),
 };
 /// `search_fts` —— 单 CJK 关键词 bm25。
 pub const SEARCH_FTS: PerfBudget = PerfBudget {
     name: "search_fts",
     limit_ms: 2.5,
+    regression_ms: None,
 };
 /// `search_like` —— LIKE 兜底路径(全表 `LIKE '%needle%'` 扫描)。
 pub const SEARCH_LIKE: PerfBudget = PerfBudget {
     name: "search_like",
     limit_ms: 3.0,
+    regression_ms: None,
 };
 /// `search_cards_fts` —— card 表 FTS5。
 ///
@@ -186,6 +324,7 @@ pub const SEARCH_LIKE: PerfBudget = PerfBudget {
 pub const SEARCH_CARDS_FTS: PerfBudget = PerfBudget {
     name: "search_cards_fts",
     limit_ms: 2.5,
+    regression_ms: None,
 };
 /// `load_json_banks` —— JsonBanksSource parse + split。
 ///
@@ -197,11 +336,13 @@ pub const SEARCH_CARDS_FTS: PerfBudget = PerfBudget {
 pub const LOAD_JSON_BANKS: PerfBudget = PerfBudget {
     name: "load_json_banks",
     limit_ms: 2.5,
+    regression_ms: None,
 };
 /// `load_crawl_cards` —— CrawlCardsSource parse + split。
 pub const LOAD_CRAWL_CARDS: PerfBudget = PerfBudget {
     name: "load_crawl_cards",
     limit_ms: 1.2,
+    regression_ms: None,
 };
 
 /// 全部预算(供自检 / 文档生成用)。
@@ -224,6 +365,7 @@ mod tests {
         let b = PerfBudget {
             name: "demo",
             limit_ms: 10.0,
+            regression_ms: None,
         };
         assert!(check(&b, 9.999).is_ok());
         // 恰好等于上限不算超限(门禁判「超过」,不是「达到」)。
@@ -236,6 +378,7 @@ mod tests {
         let b = PerfBudget {
             name: "demo",
             limit_ms: 10.0,
+            regression_ms: None,
         };
         let err = check(&b, 10.001).unwrap_err();
         assert_eq!(err.name, "demo");
@@ -252,6 +395,7 @@ mod tests {
         let b = PerfBudget {
             name: "demo",
             limit_ms: 1.0,
+            regression_ms: None,
         };
         let panicked = std::panic::catch_unwind(|| assert_within(&b, 2.0));
         assert!(panicked.is_err(), "超限必须 panic");
@@ -293,6 +437,7 @@ mod tests {
         let b = PerfBudget {
             name: "demo",
             limit_ms: 10.0,
+            regression_ms: None,
         };
         let s = b.scaled(2.0);
         assert_eq!(s.name, "demo");
@@ -390,6 +535,119 @@ mod tests {
             check(&BUILD_INDEX, regressed_p25).is_err(),
             "回归版的代码必须被判红 —— 否则这道门禁又是个摆设"
         );
+    }
+
+    /// 2026-11-13 审计 T2:**CI 的缩放系数不能把门禁废掉**。
+    ///
+    /// CI 上曾经设 `EXAM_PERF_BUDGET_SCALE=3` —— 28 ms 的 `build_index`
+    /// 阈值变成 84 ms。而这道门禁要抓的回归(`RETURNING` upsert,
+    /// R-PERF.md 实测 P25 = 33.3 ms)**会被放过去** —— 假绿灯。
+    ///
+    /// 这条测试用**构造数据**(不依赖真实计时)断言:CI 配置下的生效阈值
+    /// 仍然判红。
+    #[test]
+    fn ci_scale_cannot_mask_the_returning_regression() {
+        let regressed_p25 = 33.3; // R-PERF.md:回归版(`RETURNING`)实测 P25
+        let ci_budget = BUILD_INDEX.effective(3.0);
+        assert!(
+            ci_budget.limit_ms < regressed_p25,
+            "CI 的缩放把阈值变成 {} ms,已经盖过已知回归的 {regressed_p25} ms —— \
+             这道门禁在 CI 上抓不住它要抓的回归了",
+            ci_budget.limit_ms
+        );
+        assert!(
+            check(&ci_budget, regressed_p25).is_err(),
+            "CI 配置下,已知回归必须被判红"
+        );
+    }
+
+    /// 缩放只许**收紧**阈值,不许**放宽** —— 放宽就等于把门禁废掉。
+    #[test]
+    fn scale_must_not_be_able_to_inflate_the_threshold() {
+        for scale in [1.5_f64, 3.0, 10.0, 1000.0] {
+            for b in ALL_BUDGETS {
+                assert!(
+                    b.effective_limit_ms(scale) <= b.limit_ms,
+                    "{} 的阈值被缩放系数 {scale} 从 {} ms 放大到了 {} ms",
+                    b.name,
+                    b.limit_ms,
+                    b.effective_limit_ms(scale)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_scale_caps_at_max_scale() {
+        assert_eq!(clamp_scale(3.0), MAX_SCALE);
+        assert_eq!(clamp_scale(1.0), 1.0);
+        // 收紧是允许的(更快的机器可以把阈值调严)。
+        assert_eq!(clamp_scale(0.5), 0.5);
+        // 非法值退回 1.0(不缩放)—— 缩放坏了不该让门禁失效。
+        assert_eq!(clamp_scale(0.0), 1.0);
+        assert_eq!(clamp_scale(-1.0), 1.0);
+        assert_eq!(clamp_scale(f64::NAN), 1.0);
+        assert_eq!(clamp_scale(f64::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn scale_from_env_is_bounded_by_max_scale() {
+        // 没有环境变量时是 1.0(不缩放)。
+        // (环境变量本身是进程全局的,不在单测里改 —— 改用纯函数测。)
+        assert_eq!(scale_from_env(), 1.0);
+        assert_eq!(requested_scale_from_env(), None);
+    }
+
+    /// 门禁自检:生效阈值抓不住已知回归 → 门禁自己先失败。
+    #[test]
+    fn a_threshold_that_cannot_catch_the_known_regression_is_rejected() {
+        // 标定好的阈值:28 ms < 33.3 ms → 抓得住 ✓
+        assert!(catches_known_regression(
+            &BUILD_INDEX,
+            BUILD_INDEX.effective_limit_ms(1.0)
+        ));
+        // CI 曾经的 ×3 阈值:84 ms > 33.3 ms → 抓不住 ✗
+        assert!(!catches_known_regression(&BUILD_INDEX, 84.0));
+        assert!(!catches_known_regression(
+            &BUILD_INDEX,
+            BUILD_INDEX_REGRESSION_MS
+        ));
+        // 没有已知回归参照的预算 → 无从判红,自检放行。
+        assert!(catches_known_regression(
+            &SEARCH_FTS,
+            SEARCH_FTS.effective_limit_ms(1.0)
+        ));
+    }
+
+    /// 每个有已知回归参照的预算,任何缩放下的生效阈值都必须抓得住那个回归。
+    #[test]
+    fn every_effective_threshold_catches_its_known_regression() {
+        for b in ALL_BUDGETS {
+            let Some(regression_ms) = b.regression_ms else {
+                continue;
+            };
+            for scale in [0.001, 0.5, 1.0, 3.0, 1000.0] {
+                let effective = b.effective_limit_ms(scale);
+                assert!(
+                    check(&b.effective(scale), regression_ms).is_err(),
+                    "{} 在缩放 {scale} 下(生效阈值 {effective} ms)放过了已知回归 \
+                     {regression_ms} ms",
+                    b.name
+                );
+            }
+        }
+    }
+
+    /// `run_op` 把 panic 变成**可判定的错误** —— 「没测到」不能当「测过了」。
+    #[test]
+    fn run_op_turns_a_panic_into_an_error() {
+        let ok = run_op(|| 42u32);
+        assert_eq!(ok.unwrap(), 42);
+        let err = run_op(|| -> u32 { panic!("boom") }).unwrap_err();
+        assert!(err.message.contains("boom"), "{err}");
+        // 非字符串 payload 也要有个能读的说法,不能 panic。
+        let err = run_op(|| -> u32 { std::panic::panic_any(42u32) }).unwrap_err();
+        assert!(!err.message.is_empty(), "{err}");
     }
 
     /// `load_json_banks` 的阈值必须扛得住机器繁忙时的 CPU 抢占,

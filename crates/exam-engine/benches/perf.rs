@@ -17,12 +17,27 @@
 //! 2026-11-04 审计 P2-6:此前这 6 个 bench **零断言**,R-PERF.md 的阈值只活在
 //! Markdown 里 —— 一道永远不会触发的假门禁。
 //!
+//! **2026-11-13 审计 T2:两道假绿灯被封掉**
+//!
+//! 1. **CI 的缩放系数不能把阈值放大到门禁抓不住东西。**
+//!    CI 上曾经设 `EXAM_PERF_BUDGET_SCALE=3` —— 28 ms 的 `build_index`
+//!    阈值变成 84 ms,而门禁要抓的回归(`RETURNING` upsert,实测 P25
+//!    **33.3 ms**)在 CI 上**会被放过去**(假绿灯)。
+//!    现在缩放被 `perf_budget::MAX_SCALE`(=1.0)夹住:**阈值只许收紧,不许放宽**。
+//!    门禁每跑一次还会**自检**:生效阈值还抓得住那个已知回归吗?
+//!    (抓不住 → 门禁自己先失败,而不是绿着跑完。)
+//! 2. **panic 必须变成失败,而不是「没测到」。**
+//!    divan 0.1.21 在 `thread_pool.rs::broadcast_task` 里 `catch_unwind` 掉
+//!    bench 的 panic 并把 catch 到的 `Err` **直接 drop** ——
+//!    「没测到」绝不能当成「测过了」。
+//!    `perf_budget::run_op` 自己接住 panic → 门禁记失败 → 退出码 1;
+//!    `main` 还兜了一层 `catch_unwind(divan::main)` ——
+//!    **不拿 divan 的内部实现当契约**。
+//!
 //! **三条不能省的规矩**(都是踩过的坑):
 //!
-//! 1. **不能在 bench 里 panic** —— divan 0.1.21 会 `catch_unwind` 掉 bench 函数里
-//!    的 panic 并继续跑下一个 bench,进程退出码**仍然是 0**
-//!    (`divan/src/thread_pool.rs::broadcast_task`:catch 到的 `Err` 被直接 `drop`)。
-//!    所以门禁用「记失败标志 + `main` 统一 `exit(1)`」,不用 panic。
+//! 1. **不能在 bench 里 panic** —— 「测不到」不等于「通过了」。
+//!    panic 一律经 `run_op` 变成一次明确的失败(见上)。
 //! 2. **每个 bench 要自证测的是它名字声称的那条路径** —— 否则数字在,门禁也在,
 //!    量的却是别的东西(旧 `search_like` 就是这么名不副实的:多字 CJK 查询会被
 //!    FTS 的「按字 OR-join」抢先命中,LIKE 兜底根本没跑)。
@@ -30,16 +45,18 @@
 //!    18.8~30.4 ms 之间跳,差 60%),P25 几乎不动(±3%)。中位量的是「机器当下
 //!    多忙」,P25 量的是「这份代码能跑多快」。详见 `perf_budget::GATE_QUANTILE`。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::Instant;
 
 use divan::Bencher;
 use exam_engine::perf_budget::{
-    check, median, percentile, scale_from_env, PerfBudget, BUILD_INDEX, GATE_QUANTILE,
-    LOAD_CRAWL_CARDS, LOAD_JSON_BANKS, SEARCH_CARDS_FTS, SEARCH_FTS, SEARCH_LIKE,
+    catches_known_regression, check, median, percentile, requested_scale_from_env, run_op,
+    scale_from_env, PerfBudget, BUILD_INDEX, GATE_QUANTILE, LOAD_CRAWL_CARDS, LOAD_JSON_BANKS,
+    SEARCH_CARDS_FTS, SEARCH_FTS, SEARCH_LIKE,
 };
 use exam_engine::source::crawl_cards::CrawlCardsSource;
 use exam_engine::source::json_banks::JsonBanksSource;
@@ -173,11 +190,19 @@ fn op_load_crawl_cards(root: &Path) -> Vec<LoadResult> {
 
 /// 门禁是否已失败。
 ///
-/// **为什么不用 panic**:divan 0.1.21 在 `thread_pool.rs::broadcast_task` 里
-/// `catch_unwind` 掉 bench 函数的 panic,然后把 catch 到的 `Err` **直接 drop**
-/// —— panic 不会传播,进程退出码仍是 0。用 panic 当门禁 = 又一道假门禁。
-/// 所以这里只记标志位,由 `main` 统一决定退出码。
+/// **为什么不用 panic 当失败信号**:「panic」在 divan 里会被
+/// `thread_pool.rs::broadcast_task` 的 `catch_unwind` 接住并把 `Err` 直接 drop
+/// —— 「没测到」绝不能当成「测过了」。
+/// 2026-11-13 实测:divan 0.1.21 自己会因为那个被 drop 的 panic 留下的空样本
+/// 再 panic 一次(进程退出码 101)—— 但那是 divan 的**内部实现,不是契约**。
+/// 门禁不把退出码外包给第三方库:panic 一律经 `perf_budget::run_op` 变成
+/// 一次明确的失败,这里只记标志位,由 `main` 统一决定退出码。
 static GATE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// 已经报过的失败(同一句话只打一次)。
+///
+/// panic 会在**每一次采样**里重复触发 —— 不去重的话一次 panic 能刷几百行。
+static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// 门禁采样次数(奇数 → 取真中位)。
 ///
@@ -202,34 +227,86 @@ struct Measurement {
 }
 
 /// 实测耗时(ms)。
-fn measure_ms<T>(mut op: impl FnMut() -> T) -> Measurement {
+///
+/// op panic → `None`:**测不到 ≠ 没超限** —— 门禁必须判失败。
+fn measure_ms<T>(mut op: impl FnMut() -> T) -> Option<Measurement> {
     for _ in 0..GATE_WARMUP {
-        divan::black_box(op());
+        match run_op(&mut op) {
+            Ok(v) => {
+                divan::black_box(v);
+            }
+            Err(e) => {
+                fail(format!("预热阶段 op panic: {e}"));
+                return None;
+            }
+        }
     }
     let mut samples = Vec::with_capacity(GATE_SAMPLES);
     for _ in 0..GATE_SAMPLES {
         let t0 = Instant::now();
-        divan::black_box(op());
-        samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let r = run_op(&mut op);
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        match r {
+            Ok(v) => {
+                divan::black_box(v);
+                samples.push(elapsed);
+            }
+            Err(e) => {
+                fail(format!("采样阶段 op panic: {e}"));
+                return None;
+            }
+        }
     }
     let mut sorted = samples.clone();
     sorted.sort_by(|a, b| a.partial_cmp(b).expect("耗时不会是 NaN"));
-    Measurement {
+    Some(Measurement {
         p25: percentile(&samples, GATE_QUANTILE).expect("GATE_SAMPLES > 0 → 样本非空"),
         median: median(&samples).expect("GATE_SAMPLES > 0 → 样本非空"),
         min: sorted[0],
         max: sorted[sorted.len() - 1],
+    })
+}
+
+/// 缩放系数在输出里的说明 —— 请求值被夹到上限时要看得出来。
+fn scale_note(scale: f64) -> String {
+    match requested_scale_from_env() {
+        Some(requested) if (requested - scale).abs() > f64::EPSILON => {
+            format!("scale {scale} —— 请求的 {requested} 被夹到上限 {scale}")
+        }
+        _ => format!("scale {scale}"),
     }
 }
 
 /// 对一次账:超限 → 记失败(不 panic,理由见 `GATE_FAILED`)。
-fn gate(budget: &PerfBudget, m: Measurement) {
+///
+/// `m` 是 `None` = 没测到(op panic)—— 已经在 `measure_ms` 里记过失败了。
+fn gate(budget: &PerfBudget, m: Option<Measurement>) {
     let scale = scale_from_env();
-    let effective = budget.scaled(scale);
+    let effective = budget.effective(scale);
+
+    // **门禁自检**:生效阈值还抓得住「已知回归版」吗?
+    // 抓不住 → 门禁自己先失败(而不是绿着跑完)——
+    // 一道抓不住自己要抓的回归的门禁,比没有门禁更坏。
+    if !catches_known_regression(budget, effective.limit_ms) {
+        fail(format!(
+            "门禁自检失败:{} 的生效阈值 {:.3} ms 已经抓不住已知回归({:.3} ms)—— \
+             这道门禁已经废了,别再想用缩放系数放宽它",
+            budget.name,
+            effective.limit_ms,
+            budget.regression_ms.unwrap_or(f64::NAN)
+        ));
+        return;
+    }
+
+    let Some(m) = m else {
+        // 没测到 —— 已经在 measure_ms 里记过失败了(不当成「没超限」)。
+        return;
+    };
+
     match check(&effective, m.p25) {
         Ok(()) => println!(
-            "  ✓ perf gate {:<18} p25 {:>8.3} ms (median {:>8.3} / min {:>7.3} / max {:>8.3}) ≤ {:>8.3} ms (scale {scale})",
-            effective.name, m.p25, m.median, m.min, m.max, effective.limit_ms
+            "  ✓ perf gate {:<18} p25 {:>8.3} ms (median {:>8.3} / min {:>7.3} / max {:>8.3}) ≤ {:>8.3} ms ({})",
+            effective.name, m.p25, m.median, m.min, m.max, effective.limit_ms, scale_note(scale)
         ),
         Err(e) => {
             eprintln!(
@@ -241,10 +318,32 @@ fn gate(budget: &PerfBudget, m: Measurement) {
     }
 }
 
-/// 记录一次「bench 没测到它声称的路径 / fixture 变形」类失败。
+/// 记录一次失败(「bench 没测到它声称的路径 / fixture 变形 / op panic」类)。
+///
+/// 同一句话只打一次 —— panic 会在每次采样里重复触发。
 fn fail(msg: impl std::fmt::Display) {
+    let msg = msg.to_string();
+    {
+        let mut seen = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.insert(msg.clone()) {
+            // 已经报过同一句了 —— 只记标志位,不刷屏。
+            GATE_FAILED.store(true, Ordering::Relaxed);
+            return;
+        }
+    }
     eprintln!("  ✗ {msg}");
     GATE_FAILED.store(true, Ordering::Relaxed);
+}
+
+/// 跑一次被测 op —— panic 变成一次明确的失败(不当成「没超限」)。
+fn op_or_fail<T>(what: &str, op: impl FnOnce() -> T) -> Option<T> {
+    match run_op(op) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            fail(format!("{what}: {e}"));
+            None
+        }
+    }
 }
 
 // -------- benches --------
@@ -264,112 +363,177 @@ static LOAD_CRAWL_CARDS_GATE: Once = Once::new();
 
 #[divan::bench(threads = 1)]
 fn build_index(bencher: Bencher) {
-    let fx = Fixture::new();
-    bencher.bench(|| divan::black_box(op_build_index(&fx)));
-    BUILD_INDEX_GATE.call_once(|| {
-        gate(&BUILD_INDEX, measure_ms(|| op_build_index(&fx)));
+    // 整个 bench 体包在 `run_op` 里:fixture 建不起来 / op panic 时,
+    // 门禁要**记失败**并给出可读的原因,而不是让 divan 的内部机制
+    // 决定进程怎么死(见文件头「2026-11-13 审计 T2」第 2 条)。
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        bencher.bench(|| {
+            divan::black_box(op_or_fail("build_index", || op_build_index(&fx)))
+        });
+        BUILD_INDEX_GATE.call_once(|| {
+            gate(&BUILD_INDEX, measure_ms(|| op_build_index(&fx)));
+        });
     });
+    if let Err(e) = outcome {
+        fail(format!("build_index bench panic: {e}"));
+    }
 }
 
 #[divan::bench(threads = 1)]
 fn search_fts(bencher: Bencher) {
-    let fx = Fixture::new();
-    // one-time build before timing starts
-    fx.build();
-    let q = SearchQuery::new("高空作业");
-    bencher.bench(|| {
-        // open conn per iteration — `Connection` is `!Send`, can't be captured
-        // across divan's closure boundary. Cost is amortised: rusqlite open is
-        // ~5 µs on macOS, dwarfed by FTS5 query itself (~hundreds of µs).
-        divan::black_box(op_search(&fx, &q))
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        // one-time build before timing starts
+        fx.build();
+        let q = SearchQuery::new("高空作业");
+        bencher.bench(|| {
+            // open conn per iteration — `Connection` is `!Send`, can't be captured
+            // across divan's closure boundary. Cost is amortised: rusqlite open is
+            // ~5 µs on macOS, dwarfed by FTS5 query itself (~hundreds of µs).
+            divan::black_box(op_or_fail("search_fts", || op_search(&fx, &q)))
+        });
+        SEARCH_FTS_GATE.call_once(|| {
+            // 自证路径:这个 bench 必须真的走 FTS —— 否则它量的和名字对不上。
+            let Some(hits) = op_or_fail("search_fts 自证", || op_search(&fx, &q)) else {
+                return;
+            };
+            if hits.is_empty() {
+                fail("search_fts 没命中任何题 —— fixture 或索引坏了");
+            } else if !hits.iter().all(|h| h.match_kind == MatchKind::Fts) {
+                fail("search_fts 出现了非 FTS 命中 —— 这个 bench 量错了东西");
+            }
+            gate(&SEARCH_FTS, measure_ms(|| op_search(&fx, &q)));
+        });
     });
-    SEARCH_FTS_GATE.call_once(|| {
-        // 自证路径:这个 bench 必须真的走 FTS —— 否则它量的和名字对不上。
-        let hits = op_search(&fx, &q);
-        if hits.is_empty() {
-            fail("search_fts 没命中任何题 —— fixture 或索引坏了");
-        } else if !hits.iter().all(|h| h.match_kind == MatchKind::Fts) {
-            fail("search_fts 出现了非 FTS 命中 —— 这个 bench 量错了东西");
-        }
-        gate(&SEARCH_FTS, measure_ms(|| op_search(&fx, &q)));
-    });
+    if let Err(e) = outcome {
+        fail(format!("search_fts bench panic: {e}"));
+    }
 }
 
 #[divan::bench(threads = 1)]
 fn search_like(bencher: Bencher) {
-    let fx = Fixture::new();
-    fx.build();
-    // LIKE 兜底路径专用查询:见 `LATIN_TOKEN_QUESTION` —— FTS 侧没有 "AB" token,
-    // 查 "AB" 必然落到 LIKE 兜底。
-    let q = SearchQuery::new("AB");
-    bencher.bench(|| divan::black_box(op_search(&fx, &q)));
-    SEARCH_LIKE_GATE.call_once(|| {
-        // 自证路径:恰好命中那道带 'A、B' 的题,且 kind 是 Like。
-        // (若 FTS 抢先命中,会返回一堆含 'A'/'B' 单字 token 的题,数量对不上。)
-        let hits = op_search(&fx, &q);
-        if hits.len() != 1 {
-            fail(format!(
-                "search_like 期望恰好 1 条 LIKE 兜底命中,实际 {} 条 —— 路径可能变了",
-                hits.len()
-            ));
-        } else if hits[0].match_kind != MatchKind::Like {
-            fail("search_like 的命中不是 MatchKind::Like —— 路径可能变了");
-        } else if !hits[0].question.contains("A、B") {
-            fail("search_like 命中的不是那道带 'A、B' 的题 —— fixture 变了");
-        }
-        gate(&SEARCH_LIKE, measure_ms(|| op_search(&fx, &q)));
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        fx.build();
+        // LIKE 兜底路径专用查询:见 `LATIN_TOKEN_QUESTION` —— FTS 侧没有 "AB" token,
+        // 查 "AB" 必然落到 LIKE 兜底。
+        let q = SearchQuery::new("AB");
+        bencher.bench(|| {
+            divan::black_box(op_or_fail("search_like", || op_search(&fx, &q)))
+        });
+        SEARCH_LIKE_GATE.call_once(|| {
+            // 自证路径:恰好命中那道带 'A、B' 的题,且 kind 是 Like。
+            // (若 FTS 抢先命中,会返回一堆含 'A'/'B' 单字 token 的题,数量对不上。)
+            let Some(hits) = op_or_fail("search_like 自证", || op_search(&fx, &q)) else {
+                return;
+            };
+            if hits.len() != 1 {
+                fail(format!(
+                    "search_like 期望恰好 1 条 LIKE 兜底命中,实际 {} 条 —— 路径可能变了",
+                    hits.len()
+                ));
+            } else if hits[0].match_kind != MatchKind::Like {
+                fail("search_like 的命中不是 MatchKind::Like —— 路径可能变了");
+            } else if !hits[0].question.contains("A、B") {
+                fail("search_like 命中的不是那道带 'A、B' 的题 —— fixture 变了");
+            }
+            gate(&SEARCH_LIKE, measure_ms(|| op_search(&fx, &q)));
+        });
     });
+    if let Err(e) = outcome {
+        fail(format!("search_like bench panic: {e}"));
+    }
 }
 
 #[divan::bench(threads = 1)]
 fn search_cards_fts(bencher: Bencher) {
-    let fx = Fixture::new();
-    fx.build();
-    let q = SearchQuery::new("高风险");
-    bencher.bench(|| divan::black_box(op_search_cards(&fx, &q)));
-    SEARCH_CARDS_FTS_GATE.call_once(|| {
-        let hits = op_search_cards(&fx, &q);
-        if hits.is_empty() {
-            fail("search_cards_fts 没命中任何卡片 —— fixture 或索引坏了");
-        } else if !hits.iter().all(|h| h.match_kind == MatchKind::Fts) {
-            fail("search_cards_fts 出现了非 FTS 命中 —— 这个 bench 量错了东西");
-        }
-        gate(&SEARCH_CARDS_FTS, measure_ms(|| op_search_cards(&fx, &q)));
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        fx.build();
+        let q = SearchQuery::new("高风险");
+        bencher.bench(|| {
+            divan::black_box(op_or_fail("search_cards_fts", || op_search_cards(&fx, &q)))
+        });
+        SEARCH_CARDS_FTS_GATE.call_once(|| {
+            let Some(hits) = op_or_fail("search_cards_fts 自证", || op_search_cards(&fx, &q))
+            else {
+                return;
+            };
+            if hits.is_empty() {
+                fail("search_cards_fts 没命中任何卡片 —— fixture 或索引坏了");
+            } else if !hits.iter().all(|h| h.match_kind == MatchKind::Fts) {
+                fail("search_cards_fts 出现了非 FTS 命中 —— 这个 bench 量错了东西");
+            }
+            gate(&SEARCH_CARDS_FTS, measure_ms(|| op_search_cards(&fx, &q)));
+        });
     });
+    if let Err(e) = outcome {
+        fail(format!("search_cards_fts bench panic: {e}"));
+    }
 }
 
 #[divan::bench(threads = 1)]
 fn load_json_banks(bencher: Bencher) {
-    let fx = Fixture::new();
-    bencher.bench(|| divan::black_box(op_load_json_banks(fx.root)));
-    LOAD_JSON_BANKS_GATE.call_once(|| {
-        let results = op_load_json_banks(fx.root);
-        if results.is_empty() {
-            fail("load_json_banks 没加载到任何 bank —— fixture 坏了");
-        }
-        gate(&LOAD_JSON_BANKS, measure_ms(|| op_load_json_banks(fx.root)));
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        bencher.bench(|| {
+            divan::black_box(op_or_fail("load_json_banks", || op_load_json_banks(fx.root)))
+        });
+        LOAD_JSON_BANKS_GATE.call_once(|| {
+            let Some(results) = op_or_fail("load_json_banks 自证", || op_load_json_banks(fx.root))
+            else {
+                return;
+            };
+            if results.is_empty() {
+                fail("load_json_banks 没加载到任何 bank —— fixture 坏了");
+            }
+            gate(&LOAD_JSON_BANKS, measure_ms(|| op_load_json_banks(fx.root)));
+        });
     });
+    if let Err(e) = outcome {
+        fail(format!("load_json_banks bench panic: {e}"));
+    }
 }
 
 #[divan::bench(threads = 1)]
 fn load_crawl_cards(bencher: Bencher) {
-    let fx = Fixture::new();
-    bencher.bench(|| divan::black_box(op_load_crawl_cards(fx.root)));
-    LOAD_CRAWL_CARDS_GATE.call_once(|| {
-        let results = op_load_crawl_cards(fx.root);
-        if results.is_empty() {
-            fail("load_crawl_cards 没加载到任何问答文件 —— fixture 坏了");
-        }
-        gate(
-            &LOAD_CRAWL_CARDS,
-            measure_ms(|| op_load_crawl_cards(fx.root)),
-        );
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        bencher.bench(|| {
+            divan::black_box(op_or_fail("load_crawl_cards", || op_load_crawl_cards(fx.root)))
+        });
+        LOAD_CRAWL_CARDS_GATE.call_once(|| {
+            let Some(results) =
+                op_or_fail("load_crawl_cards 自证", || op_load_crawl_cards(fx.root))
+            else {
+                return;
+            };
+            if results.is_empty() {
+                fail("load_crawl_cards 没加载到任何问答文件 —— fixture 坏了");
+            }
+            gate(
+                &LOAD_CRAWL_CARDS,
+                measure_ms(|| op_load_crawl_cards(fx.root)),
+            );
+        });
     });
+    if let Err(e) = outcome {
+        fail(format!("load_crawl_cards bench panic: {e}"));
+    }
 }
 
 fn main() {
-    divan::main();
-    if GATE_FAILED.load(Ordering::Relaxed) {
+    // `divan::main()` 外面再兜一层 `catch_unwind`:divan 0.1.21 会
+    // `catch_unwind` 掉 bench 里的 panic 并把 `Err` 直接 drop(见文件头
+    // 「2026-11-13 审计 T2」第 2 条)。**不把「退出码非 0」外包给
+    // 第三方库的内部实现** —— 这里显式兜底:任何漏网的 panic 都变成
+    // 「门禁红 + 退出码 1」。
+    let panicked = std::panic::catch_unwind(divan::main).is_err();
+    if panicked {
+        eprintln!("\nperf bench 期间发生了 panic —— 门禁未通过");
+    }
+    if panicked || GATE_FAILED.load(Ordering::Relaxed) {
         eprintln!("\nperf 预算门禁未通过(见上 ✗ 行) —— 退出码 1");
         std::process::exit(1);
     }
