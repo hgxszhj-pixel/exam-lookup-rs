@@ -716,4 +716,39 @@ mod tests {
         let hits = search(&conn, &q).expect("at-cap query should not error");
         assert!(hits.is_empty());
     }
+
+    // ================ T4a:钉住 R-016 P2-7 的已知未修缺陷 ================
+    //
+    // 下面这条测试**当前是红的**(故意)。详见
+    // `docs/reports/R-021-engine-known-defects-pinned.md`。
+
+    /// T4a / R-016 P2-7:LIKE 兜底命中的分数不得高过 FTS5 相关性命中。
+    ///
+    /// 缺陷(`search.rs:193` / `:276`):LIKE 兜底 SQL 把 score **硬编码成 `0.0`**,
+    /// 而 FTS5 的 `bm25()` 返回的是**负数**(越小越相关)。
+    /// 两者根本不在同一个尺度上,但 `SearchHit.score` / `CardHit.score` 是同一个 `f64` 字段,
+    /// 调用方按 `score` 降序排时,**LIKE 兜底命中(0.0)会排在真实相关性命中(负数)之上**。
+    ///
+    /// 本测试直接比对两条路径的分数:FTS 命中必须严格高于 LIKE 命中。
+    /// (走 `search()` 钉不住:`search()` 先试 FTS,FTS 有命中就根本不会走 LIKE,
+    /// 所以必须分别调两条路径。)
+    #[test]
+    #[ignore = "R-016 P2-7 item 6: search.rs:193 LIKE 兜底 score 硬编码 0.0,排在负 bm25 之上;见 docs/reports/R-021-engine-known-defects-pinned.md"]
+    fn like_fallback_score_never_outranks_fts_relevance_score() {
+        let conn = fixture();
+
+        let fts_hits = try_fts(&conn, &SearchQuery::new("网络安全").with_limit(5)).unwrap();
+        assert!(!fts_hits.is_empty(), "fixture 必须能产生 FTS 命中");
+        let like_hits = try_like(&conn, &SearchQuery::new("密码").with_limit(5)).unwrap();
+        assert!(!like_hits.is_empty(), "fixture 必须能产生 LIKE 兜底命中");
+
+        assert!(
+            fts_hits[0].score > like_hits[0].score,
+            "FTS 相关性命中必须严格高于 LIKE 兜底命中(fts={} vs like={})。\
+             今天 LIKE 兜底硬编码 0.0,而 bm25 是负值 → 按 score 降序排时 \
+             LIKE 命中排在真实相关性命中之上",
+            fts_hits[0].score,
+            like_hits[0].score
+        );
+    }
 }
