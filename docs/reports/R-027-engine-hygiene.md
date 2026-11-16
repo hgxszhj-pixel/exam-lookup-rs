@@ -50,6 +50,12 @@ std::fs::read(path)?                       // 再读 —— 两次调用之间�
 `crawl_cards.rs` 把卡片的 `_src`(来源说明)截断到 60 字后 push 进 `tags`。
 `tags` 是**分类命名空间**(章节 / 书名),混入归属说明会污染标签展示,并混进卡片检索。
 
+> **集成方补的一条(原实现只做了一半)**:`_src` 被挪到 `CardItem.source_note`
+> 之后,**`card` 表并没有这一列**,`index.rs` 的 INSERT 也只写 5 列 ——
+> 归属信息在**落盘时整个丢掉**。从"污染 tags"变成了"干脆没有"。
+> 集成方把链子接完整了:`CardItem.source_note` → `card.source_note` 列 →
+> `CardHit.source_note` → UI 显示,并补了两条「能让它红」的用例(见验收节)。
+
 ---
 
 ## 修法
