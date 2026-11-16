@@ -1,8 +1,222 @@
 //! PracticePage:逐题刷题 + 判分 + 错题本写入。
+//!
+//! **题目批次是有序且可翻页的**(L6)。旧实现是
+//! `SELECT id, src, question, answer, type FROM q LIMIT 20` —— 没有 `ORDER BY`、
+//! 没有 `OFFSET`,于是每次会话拿到的都是**同样的前 20 题、同样的顺序**,
+//! 而且用户永远练不到第 21 题。
+//! 现在:按 `(src, id)` 排序取一个**窗口**,窗口起点随机(每次「加载题目」换一批),
+//! 并且可以用「下一组」一路翻完整个题库。
+//!
+//! **读不出来的行不再被静默丢掉**(L6b),**错题本写失败会告诉用户**(L6c)。
 
 use crate::state::AppState;
 use dioxus::prelude::*;
 use exam_engine::QuestionType;
+use rusqlite::Connection;
+
+/// 一批练习题的条数。
+pub(crate) const PRACTICE_BATCH: usize = 20;
+
+/// 选一批题目的窗口起点(纯函数,可单测)。
+///
+/// - `total` = 题库总题数,`limit` = 本批条数,`seed` = 随机种子;
+/// - `total <= limit` → 0(一次装得下,不用翻页);
+/// - 否则 → `[0, total - limit]` 里的一个起点(由种子决定)。
+///
+/// 旧实现没有窗口概念,固定 `LIMIT 20` → 每次都是同样的 20 题。
+pub(crate) fn batch_offset(total: usize, limit: usize, seed: u64) -> usize {
+    if total <= limit {
+        return 0;
+    }
+    let span = (total - limit + 1) as u64;
+    (seed % span) as usize
+}
+
+/// 下一批的窗口起点(纯函数,可单测)。
+///
+/// 走到题库末尾就**绕回 0** —— 于是用户能把整个题库练完,
+/// 而不是永远卡在前 20 题。
+pub(crate) fn next_offset(current: usize, limit: usize, total: usize) -> usize {
+    if total <= limit {
+        return 0;
+    }
+    let next = current + limit;
+    if next + limit > total {
+        0
+    } else {
+        next
+    }
+}
+
+/// 批次种子:每次「加载题目」换一个,于是每次拿到的题目都不一样。
+fn batch_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// 一批练习题的加载结果。
+struct PracticeBatch {
+    /// 成功读出来的题。
+    questions: Vec<PracticeQuestion>,
+    /// **读不出来**的行数(列类型对不上等)—— 不静默丢弃,要让用户看见。
+    failed: usize,
+    /// 首条读失败的原因。
+    first_error: String,
+    /// 题干为空(语料缺字段)的行数。
+    blank: usize,
+}
+
+/// 题库总题数。
+fn count_question_rows(conn: &Connection) -> Result<usize, String> {
+    conn.query_row("SELECT COUNT(*) FROM q", [], |r| r.get::<_, i64>(0))
+        .map(|n| n as usize)
+        .map_err(|e| format!("统计题数失败:{e}"))
+}
+
+/// 把 `q` 表的一行映射成 `PracticeQuestion`。
+///
+/// `question` / `answer` 两列在 schema 里**可空**
+/// (`q` 表只有 `id` / `src` 是 `NOT NULL`,见 `exam-engine/src/index.rs` 的 `CREATE_Q`),
+/// 所以用 `Option<String>` 取:NULL → 空串。
+///
+/// 旧实现用 `r.get::<_, String>(2)`,遇到 NULL 直接 `InvalidColumnType`,
+/// 而上层 `rs.filter_map(|r| r.ok())` 把这行**静默丢掉** —— 用户只看到"题变少了"。
+fn map_practice_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<PracticeQuestion> {
+    Ok(PracticeQuestion {
+        id: r.get::<_, String>(0)?,
+        src: r.get::<_, String>(1)?,
+        stem: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        correct: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        // `q.type` 存的是 `QuestionType::as_str()`
+        // ("single"/"multiple"/"judge"/"fill"/"unknown"),
+        // 判题要按题型分语义,必须把它取出来。
+        qtype: QuestionType::from_str_loose(r.get::<_, Option<String>>(4)?.as_deref().unwrap_or("")),
+    })
+}
+
+/// 从题库取一批练习题:按 `(src, id)` **排序**,窗口起点 `offset`。
+///
+/// **读不出来的行不丢**:失败行数 + 首条原因都带回去,由 UI 告诉用户。
+fn load_practice_batch(
+    conn: &Connection,
+    offset: usize,
+    limit: usize,
+) -> Result<PracticeBatch, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, src, question, answer, type FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2")
+        .map_err(|e| format!("prepare 失败:{e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![limit as i64, offset as i64], map_practice_question)
+        .map_err(|e| format!("查询失败:{e}"))?;
+
+    let mut questions = Vec::new();
+    let mut failed = 0usize;
+    let mut first_error = String::new();
+    let mut blank = 0usize;
+    for r in rows {
+        match r {
+            Ok(q) => {
+                if q.stem.trim().is_empty() {
+                    blank += 1;
+                }
+                questions.push(q);
+            }
+            Err(e) => {
+                failed += 1;
+                if first_error.is_empty() {
+                    first_error = e.to_string();
+                }
+            }
+        }
+    }
+    Ok(PracticeBatch {
+        questions,
+        failed,
+        first_error,
+        blank,
+    })
+}
+
+/// 答错时的提示文案(纯函数,可单测)。
+///
+/// `wrong_book` 是**错题本写入的结果**。
+/// 旧实现 `let _ = state.wrong_book.add(...)` 把 `Result` 直接扔掉 ——
+/// 写失败时题被判了错却**没进错题本**,而 UI 一个字都不说。
+/// 这里把失败**说出来**。
+pub(crate) fn wrong_answer_message(
+    correct: &str,
+    pick: &str,
+    wrong_book: Result<(), String>,
+) -> String {
+    let mut msg = format!("✗ 答错 (你答 {pick}, 正确 {correct})");
+    if let Err(e) = wrong_book {
+        msg.push_str(&format!(" — 错题本写入失败:{e}"));
+    }
+    msg
+}
+
+/// 练习页的可变状态(打包成结构体,免得 `load_batch` 挂一长串 signal 参数)。
+#[derive(Clone, Copy)]
+struct PracticeUi {
+    questions: Signal<Vec<PracticeQuestion>>,
+    idx: Signal<usize>,
+    picked: Signal<Option<String>>,
+    score: Signal<(usize, usize)>,
+    total: Signal<usize>,
+    offset: Signal<usize>,
+    last_action: Signal<Option<String>>,
+}
+
+/// 载入一批练习题并更新 UI 状态(UI 线程调用)。
+fn load_batch(state: &AppState, offset: usize, ui: PracticeUi) {
+    let guard = match state.conn() {
+        Ok(g) => g,
+        Err(e) => {
+            ui.last_action.set(Some(format!("DB 锁失败:{e}")));
+            return;
+        }
+    };
+    let Some(conn) = guard.as_ref() else {
+        ui.last_action.set(Some("DB 未就绪".into()));
+        return;
+    };
+    let total = match count_question_rows(conn) {
+        Ok(n) => n,
+        Err(e) => {
+            ui.last_action.set(Some(e));
+            return;
+        }
+    };
+    match load_practice_batch(conn, offset, PRACTICE_BATCH) {
+        Ok(batch) => {
+            let n = batch.questions.len();
+            let mut msg = if n == 0 {
+                "题库为空".to_string()
+            } else {
+                format!("加载 {n} 题(第 {}-{} / 共 {total} 题)", offset + 1, offset + n)
+            };
+            if batch.failed > 0 {
+                msg.push_str(&format!(
+                    " · ⚠ {} 行读取失败:{}",
+                    batch.failed, batch.first_error
+                ));
+            }
+            if batch.blank > 0 {
+                msg.push_str(&format!(" · ⚠ {} 题题干为空", batch.blank));
+            }
+            ui.questions.set(batch.questions);
+            ui.total.set(total);
+            ui.offset.set(offset);
+            ui.idx.set(0);
+            ui.picked.set(None);
+            ui.score.set((0, 0));
+            ui.last_action.set(Some(msg));
+        }
+        Err(e) => ui.last_action.set(Some(e)),
+    }
+}
 
 #[component]
 pub fn PracticePage() -> Element {
@@ -13,6 +227,19 @@ pub fn PracticePage() -> Element {
     let mut score: Signal<(usize, usize)> = use_signal(|| (0usize, 0usize));
     let mut exit = use_signal(|| false);
     let mut last_action = use_signal(|| Option::<String>::None);
+    // 批次窗口:L6 —— 题目有序、可翻页,不再是固定的前 20 题。
+    let mut total: Signal<usize> = use_signal(|| 0usize);
+    let mut offset: Signal<usize> = use_signal(|| 0usize);
+
+    let ui = PracticeUi {
+        questions,
+        idx,
+        picked,
+        score,
+        total,
+        offset,
+        last_action,
+    };
 
     rsx! {
         main {
@@ -25,65 +252,38 @@ pub fn PracticePage() -> Element {
                         let state = state.clone();
                         move |_| {
                             exit.set(false);
-                            idx.set(0);
-                            picked.set(None);
-                            score.set((0, 0));
-                            let guard = state.conn();
-                            match guard {
-                                Ok(g) => {
-                                    let Some(conn) = g.as_ref() else {
-                                        last_action.set(Some("DB 未就绪".into()));
-                                        return;
-                                    };
-                                    let stmt = conn.prepare(
-                                        "SELECT id, src, question, answer, type FROM q LIMIT 20",
-                                    );
-                                    match stmt {
-                                        Ok(mut stmt) => {
-                                            let rows = stmt.query_map([], |r| {
-                                                Ok(PracticeQuestion {
-                                                    id: r.get(0)?,
-                                                    src: r.get(1)?,
-                                                    stem: r.get(2)?,
-                                                    correct: r.get(3)?,
-                                                    // `q.type` 存的是 `QuestionType::as_str()`
-                                                    // ("single"/"multiple"/"judge"/"fill"/"unknown"),
-                                                    // 判题要按题型分语义,必须把它取出来。
-                                                    qtype: QuestionType::from_str_loose(
-                                                        r.get::<_, Option<String>>(4)?
-                                                            .as_deref()
-                                                            .unwrap_or(""),
-                                                    ),
-                                                })
-                                            });
-                                            match rows {
-                                                Ok(rs) => {
-                                                    let v: Vec<_> = rs.filter_map(|r| r.ok()).collect();
-                                                    last_action.set(Some(if v.is_empty() {
-                                                        "题库为空".into()
-                                                    } else {
-                                                        format!("加载 {} 题", v.len())
-                                                    }));
-                                                    questions.set(v);
-                                                }
-                                                Err(e) => last_action.set(Some(format!("查询失败:{e}"))),
-                                            }
-                                        }
-                                        Err(e) => last_action.set(Some(format!("prepare 失败:{e}"))),
-                                    }
-                                }
-                                Err(e) => last_action.set(Some(format!("DB 锁失败:{e}"))),
-                            }
+                            // 每次「加载题目」换一个随机窗口 —— 题目不再每次都一样。
+                            let off = batch_offset(ui.total(), PRACTICE_BATCH, batch_seed());
+                            load_batch(&state, off, ui);
                         }
                     },
                     class: "primary",
                     "加载题目"
+                }
+                button {
+                    onclick: {
+                        let state = state.clone();
+                        move |_| {
+                            // 「下一组」:沿窗口往后走,走到末尾绕回 0 —— 整个题库都能练到。
+                            let off = next_offset(ui.offset(), PRACTICE_BATCH, ui.total());
+                            load_batch(&state, off, ui);
+                        }
+                    },
+                    disabled: "{ui.total() == 0}",
+                    "下一组"
                 }
                 span { style: "color:var(--muted);",
                     if !questions.read().is_empty() {
                         "进度 {idx()+1}/{questions.read().len()} 得分 {score().0}/{score().1}"
                     } else {
                         "未加载"
+                    }
+                }
+                span { style: "color:var(--muted); font-size:12px;",
+                    if ui.total() > 0 {
+                        "题库 {ui.total()} 题 · 本组 {ui.offset()+1}-{ui.offset()+questions.read().len()}"
+                    } else {
+                        ""
                     }
                 }
                 span { style: "flex:1;" }
@@ -124,11 +324,11 @@ pub fn PracticePage() -> Element {
                                             r += 1;
                                             last_action.set(Some(format!("✓ 答对 ({pick})")));
                                         } else {
-                                            let _ = state.wrong_book.add(&cur.id, &cur.src, &cur.stem, &pick);
-                                            last_action.set(Some(format!(
-                                                "✗ 答错 (你答 {pick}, 正确 {})",
-                                                cur.correct
-                                            )));
+                                            // 错题本写失败要**说出来**(L6c)——
+                                            // 旧实现 `let _ = ...` 把错误吞了,
+                                            // 用户以为进错题本了,其实没有。
+                                            let wb = state.wrong_book.add(&cur.id, &cur.src, &cur.stem, &pick);
+                                            last_action.set(Some(wrong_answer_message(&cur.correct, &pick, wb)));
                                         }
                                         score.set((r, t));
                                         if idx() + 1 < qs.len() {
@@ -146,7 +346,13 @@ pub fn PracticePage() -> Element {
                     }
                     if let Some(msg) = last_action() {
                         p {
-                            style: if msg.starts_with("✓") { "margin-top:12px; color:var(--success);" } else { "margin-top:12px; color:var(--danger);" },
+                            style: if msg.starts_with("✓") {
+                                "margin-top:12px; color:var(--success);"
+                            } else if msg.starts_with("✗") || msg.contains("失败") {
+                                "margin-top:12px; color:var(--danger);"
+                            } else {
+                                "margin-top:12px; color:var(--muted);"
+                            },
                             "{msg}"
                         }
                     }
@@ -401,5 +607,204 @@ mod grading_tests {
         assert!(!is_correct("30分钟", "3", &QuestionType::Fill));
         assert!(!is_correct("30分钟", "分钟", &QuestionType::Fill));
         assert!(is_correct("30分钟", "30分钟", &QuestionType::Fill));
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    //! L6 / L6b / L6c:批次选择 + 不静默丢行 + 错题本写失败要说出来。
+
+    use super::*;
+
+    /// 建一个只含 `q` 表的内存库(结构与 `exam-engine/src/index.rs` 的 `CREATE_Q` 一致)。
+    fn fixture_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("内存库");
+        conn.execute_batch(
+            "CREATE TABLE q (
+                id          TEXT NOT NULL,
+                num         INTEGER,
+                type        TEXT,
+                question    TEXT,
+                nq          TEXT,
+                nqstem      TEXT,
+                answer      TEXT,
+                answerText  TEXT,
+                analysis    TEXT,
+                src         TEXT NOT NULL,
+                chapter     TEXT,
+                PRIMARY KEY (src, id)
+            );",
+        )
+        .expect("建表");
+        conn
+    }
+
+    fn insert(
+        conn: &Connection,
+        src: &str,
+        id: &str,
+        question: Option<&str>,
+        answer: Option<&str>,
+        qtype: Option<&str>,
+    ) {
+        conn.execute(
+            "INSERT INTO q (id, type, question, answer, src) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, qtype, question, answer, src],
+        )
+        .expect("插入");
+    }
+
+    /// L6:窗口起点必须落在合法范围内,而且**不同种子给出不同起点**
+    /// —— 旧实现固定 `LIMIT 20`(无 OFFSET),每次都是同样的前 20 题。
+    #[test]
+    fn batch_offset_varies_and_stays_in_range() {
+        let total = 1768usize;
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..50u64 {
+            let off = batch_offset(total, PRACTICE_BATCH, seed);
+            assert!(
+                off + PRACTICE_BATCH <= total,
+                "窗口越界: offset={off} total={total}"
+            );
+            seen.insert(off);
+        }
+        assert!(
+            seen.len() > 1,
+            "50 个种子只给出 {} 个起点 —— 题目还是每次都一样",
+            seen.len()
+        );
+    }
+
+    /// 题库装得下一批时,起点恒为 0(不用翻页)。
+    #[test]
+    fn batch_offset_is_zero_when_bank_fits_one_batch() {
+        assert_eq!(batch_offset(10, PRACTICE_BATCH, 12345), 0);
+        assert_eq!(batch_offset(PRACTICE_BATCH, PRACTICE_BATCH, 12345), 0);
+        assert_eq!(batch_offset(0, PRACTICE_BATCH, 12345), 0);
+    }
+
+    /// L6:「下一组」要能一路走完整个题库,末尾绕回 0。
+    #[test]
+    fn next_offset_walks_the_whole_bank_and_wraps() {
+        let (total, limit) = (100usize, 20usize);
+        let mut off = 0usize;
+        let mut visited = Vec::new();
+        for _ in 0..5 {
+            visited.push(off);
+            off = next_offset(off, limit, total);
+        }
+        assert_eq!(
+            visited,
+            vec![0, 20, 40, 60, 80],
+            "窗口必须一路往后走"
+        );
+        assert_eq!(off, 0, "走到末尾要绕回 0 —— 否则用户永远练不到后面的题");
+    }
+
+    /// L6:取出来的必须是**第 offset 个窗口**,而且顺序稳定。
+    ///
+    /// 旧实现 `SELECT ... LIMIT 20`(无 ORDER BY / OFFSET)不管传什么 offset
+    /// 都返回同样 20 行 → 这条用例在旧实现上必然红。
+    #[test]
+    fn load_practice_batch_returns_the_requested_ordered_window() {
+        let conn = fixture_db();
+        for i in 0..50 {
+            insert(
+                &conn,
+                "bank",
+                &format!("q{i:03}"),
+                Some("题干"),
+                Some("A"),
+                Some("single"),
+            );
+        }
+        let b = load_practice_batch(&conn, 20, 20).expect("加载");
+        assert_eq!(b.questions.len(), 20);
+        assert_eq!(b.questions[0].id, "q020", "窗口起点必须是第 20 题");
+        assert_eq!(b.questions[19].id, "q039", "窗口末尾必须是第 39 题");
+        assert_eq!(b.failed, 0);
+        assert_eq!(b.blank, 0);
+    }
+
+    /// L6b:题干为 NULL 的行**不能被静默丢掉** —— 旧实现
+    /// `rs.filter_map(|r| r.ok())` 会把它整个吞掉,用户只看到"题变少了"。
+    #[test]
+    fn null_stem_row_is_kept_and_reported() {
+        let conn = fixture_db();
+        insert(&conn, "bank", "q1", Some("题干"), Some("A"), Some("single"));
+        insert(&conn, "bank", "q2", None, Some("A"), Some("single"));
+        let b = load_practice_batch(&conn, 0, 20).expect("加载");
+        assert_eq!(
+            b.questions.len(),
+            2,
+            "题干为 NULL 的行不能被丢掉(旧实现会只剩 1 题)"
+        );
+        assert_eq!(b.blank, 1, "题干为空的行要能被用户看见");
+    }
+
+    /// L6b:列读不出来(类型对不上)的行要被**报出来**,不能静默吞掉。
+    #[test]
+    fn unreadable_row_is_counted_as_failure() {
+        let conn = fixture_db();
+        insert(&conn, "bank", "q1", Some("题干"), Some("A"), Some("single"));
+        // `id` 列声明是 TEXT,但塞一个 BLOB 进去 —— SQLite 的 TEXT 亲和性不会转换 BLOB,
+        // 于是 `r.get::<_, String>(0)` 报 InvalidColumnType(旧实现:整行被丢掉)。
+        conn.execute(
+            "INSERT INTO q (id, type, question, answer, src) VALUES (x'0102', 'single', '题干', 'A', 'bank')",
+            [],
+        )
+        .expect("插入");
+        let b = load_practice_batch(&conn, 0, 20).expect("加载");
+        assert_eq!(b.questions.len(), 1, "读不出来的行不该顶替正常行");
+        assert_eq!(b.failed, 1, "读不出来的行要报出来,不能静默吞掉");
+        assert!(!b.first_error.is_empty(), "失败原因要带出来");
+    }
+
+    /// L6c:错题本写失败必须**说出来**。
+    #[test]
+    fn wrong_answer_message_surfaces_write_failure() {
+        let ok = wrong_answer_message("A", "B", Ok(()));
+        assert!(ok.contains("答错"), "{ok}");
+        assert!(!ok.contains("错题本写入失败"), "写入成功时不该报错: {ok}");
+
+        let bad = wrong_answer_message("A", "B", Err("磁盘满".into()));
+        assert!(bad.contains("错题本写入失败"), "写入失败必须说出来: {bad}");
+        assert!(bad.contains("磁盘满"), "失败原因要带出来: {bad}");
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    //! 用 dioxus-ssr 渲染 PracticePage → 关键结构断言。
+    use super::*;
+    use crate::state::AppSettings;
+    use dioxus_ssr::render;
+
+    fn render_with_state(state: AppState) -> String {
+        fn harness(state: AppState) -> Element {
+            use_context_provider(|| state);
+            rsx! { PracticePage {} }
+        }
+        let mut dom = VirtualDom::new_with_props(harness, state);
+        dom.rebuild_in_place();
+        render(&dom)
+    }
+
+    fn fixture_state() -> AppState {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("test.db"),
+            ..Default::default()
+        };
+        AppState::bootstrap_from(settings)
+    }
+
+    #[test]
+    fn practice_page_has_load_and_next_buttons() {
+        let html = render_with_state(fixture_state());
+        assert!(html.contains("加载题目"), "「加载题目」按钮必须存在");
+        assert!(html.contains("下一组"), "「下一组」按钮必须存在(L6:能翻页)");
+        assert!(html.contains("未加载"), "空态提示必须存在");
     }
 }
