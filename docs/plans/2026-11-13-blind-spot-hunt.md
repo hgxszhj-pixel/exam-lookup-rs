@@ -342,7 +342,7 @@ watcher 在编辑器写一半时触发重建即命中。
 
 **验收**:每个原本被 `#[ignore]` 钉住的用例**转为常跑并通过**;新规则必须写清语义。
 
-**状态**:✅ 已完成 —— 报告见 R-027 条目
+**状态**:✅ 已完成 —— 报告见 R-027 条目。**验收「每个原本被 `#[ignore]` 钉住的用例转为常跑并通过」已全量达成**:6 条全部转常跑(`ignored` 6 → **0**)
 
 ---
 
@@ -383,7 +383,7 @@ watcher 在编辑器写一半时触发重建即命中。
 
 **改**:单独一次 `cargo fmt --all` 提交(纯机械,不改语义),让 `cargo fmt --check` 转绿。
 
-**状态**:✅ 已完成
+**状态**:✅ 已完成 —— ⚠ **仅本地验证**:CI 从未真跑过(见 T3),结论未经 CI 复核
 
 ---
 
@@ -394,7 +394,7 @@ watcher 在编辑器写一半时触发重建即命中。
 
 **改**:单独一次提交 rescue(不与任何功能改动混在一起)。
 
-**状态**:✅ 已完成
+**状态**:✅ 已完成 —— `docs/platform-training-docs.{md,json}` 已入库(2026-11-16)
 
 ---
 
@@ -405,8 +405,10 @@ watcher 在编辑器写一半时触发重建即命中。
 | Ticket | 状态 | 原因 |
 |---|---|---|
 | **T7** 卡片语料差分 | ⏳ 未开始 | 配额耗尽前 agent 未动工(工作树干净,无半成品) |
+| **T8** `answers_*.json` 合并差分 | 🔶 **验收未达成** | 前提已修正(见 T8 状态行:实测无 live bug),但**验收本身没做**:没有 `dump_banks.py --with-answers`,`parity_check.py` 也没有 answers 模式 → 「合并过程 0 差分覆盖」这条链仍是空的 |
 | **T9** 检索召回差分 | ⏳ 未开始 | 同上。R-009 仍是"已知偏差,无基线" |
 | **T11** 纯函数层 property 测试 | ⏳ 未开始 | 同上。`proptest` 未引入 |
+| **T4c** theme `<select>` 缺 `value:` 绑定 | 🔶 **部分** | `crawl_cards` 的 `_src` 混入 tags 已修(T15);`<select>` 那条**未能证伪**,按「不修没证伪的东西」留待下轮 |
 | **N1** `shell.rs` 在 `onclick` 里调 `use_navigator()` | ⏳ 未修 | 全仓唯一一处违反本仓约定(`router.rs:68` 才是正确写法),但**未能构造出可复现的失败**,故按"不修没证伪的东西"留待下轮 |
 | **N2** `wrong.rs`「全部清空」无二次确认 | ⏳ 未修 | 同上,且依赖 `WrongBookStore::clear` 改返回 `Result`(跨文件 API 变更) |
 
@@ -429,18 +431,23 @@ watcher 在编辑器写一半时触发重建即命中。
 |---|---|---|
 | 1. 每个 ticket 的验收标准**实跑过**,输出贴进对应 `docs/reports/R-0NN-*.md` | ✅(已完成的 ticket)/ ❌(T7 T9 T11 未动工) | R-017 / R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
 | 2. **至少 3 条「能让它红」的门禁用例被实跑证明 rc≠0** | ✅ | 见下表 |
-| 3. `cargo test --locked --workspace` 全绿且测试数 > 173 | ✅ | **246 个 `#[test]`**(实跑 244 passed + 2 ignored;engine 176 / app 60 / cli 10) |
+| 3. `cargo test --locked --workspace` 全绿且测试数 > 173 | ✅ | **248 个 `#[test]`**(实跑 248 passed + 0 ignored;engine 178 / app 60 / cli 10) |
 | 4. 新发现的缺陷全部落成 `docs/reports/` 条目(含复现步骤 + `file:line`) | ✅ | R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
-| 5. 集成分支上跑一次 `code-review`,处理完 CRITICAL/HIGH | ✅ | 两轴评审(Standards / Spec)结论见该轮汇报 |
+| 5. 集成分支上跑一次 `code-review`,处理完 CRITICAL/HIGH | ✅ | 两轴评审(Standards / Spec)各跑一轮;硬违规已全部整改(错误压平、静默吞错、缺报告、重复实现、Feature Envy、R-015 阈值漂移、perf 阈值机器相关),**结构性项(文件超 800 行 / 函数超 50 行 / `state.rs` 职责发散)留待用户审核** —— 见 §8 |
 | 6. 缺陷清单按风险排好序,可直接进入下一轮修复排期 | ✅ | §8「未完成项」+ 本文件 §7 的 T12..T19 |
+
+> **说明:两处不在 T1..T19 清单里的改动**,来自 DoD §6.5 的 code review(Standards 轴)整改 ——
+> `crates/exam-app/src/atomic_write.rs`(两份「原子写」实现合并,只留强的那份)与
+> `crates/exam-app/src/ui/common.rs`(`SearchExecutor` / `DbStatusBanner` 从 `ui/ask.rs`
+> 搬到中立模块,`ui/cards.rs` 不再伸手进兄弟页面)。两者都是评审要求,已单列提交。|
 
 ### 第 2 条的门禁证据(逐条)
 
 | 门禁 | 「能让它红」的用例 | 证据 |
 |---|---|---|
 | T1 parity 门禁 | `scripts/parity_check.py --self-test` 的 5 个变异用例(两侧同字段同时变空 / 一侧缺字段 / 同 bank 内两题对调 / bank meta 漂移 / `_meta.total_questions` 漂移) | 每次变异 CLI **rc=1**;R-017 |
-| T2 perf 门禁 | `ci_scale_cannot_mask_the_returning_regression` / `scale_must_not_be_able_to_inflate_the_threshold` / `a_threshold_that_cannot_catch_the_known_regression_is_rejected` / `run_op_turns_a_panic_into_an_error` 等 7 条 | 审计实测:注入 `RETURNING` 变慢,旧 CI 配置(scale=3)**rc=0 假绿**,新配置**必红**;R-022 |
-| T4a engine 钉红 | 6 条 `#[ignore]` 用例 | **4 条本轮转为常跑并通过**(ignored 6 → 2),其余 2 条缺陷尚未修,保持钉红 |
+| T2 perf 门禁 | 注入历史上的 `RETURNING` 回归(upsert 写回 `RETURNING rowid`)→ 实测门禁**红** | **实测 rc=1**:注入后 `build_index 实测 25.922 ms > 上限 21.000 ms` → 「perf 预算门禁未通过 —— 退出码 1」;还原后 `p25 17.230 ms ≤ 21.000 ms` → 绿。详见 R-022 |
+| T4a engine 钉红 | 6 条 `#[ignore]` 用例 | **6 条全部转为常跑并通过**(ignored 6 → **0**)。其中 2 条(LIKE 兜底 score 排序、`EngineError` 拍平)在本轮**真的修掉了**,不是只解除钉红:LIKE 兜底 score 改成 `-1000.0` 哨兵(实测红:换回 `0.0` 即 `left/right` 不等);`EngineError` 新增 `from_source` 保住类型化 source。详见 R-027 |
 | H2 rebuild 原子性 | `failed_rebuild_keeps_previous_index_intact` / `failed_rebuild_with_malformed_bank_keeps_previous_index_intact` | 修复前红(`left: []` vs `right: [("keep-1", …)]`);R-023 |
 | H3 错题本原子写 | 6 条(write_atomic 的 inode 不变 / export_to 同样 / 损坏必须被报告 ×3 / 损坏原始字节必须被保留成备份) | 修复前 **8 passed / 6 failed,rc=101**;R-024 |
 

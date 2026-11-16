@@ -282,25 +282,44 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// 门禁要抓的就是它(2026-11-04 实测,R-PERF.md)。生效阈值必须低于这个值,
 /// 否则这道门禁在 CI 上就抓不住它了(2026-11-13 审计 T2 复现:
 /// 阈值 ×3 = 84 ms > 33.3 ms → 回归版放过去 → 假绿灯)。
-pub const BUILD_INDEX_REGRESSION_MS: f64 = 33.3;
+/// 实测(2026-11-16,rustc 1.99.1,macOS,同一 fixture / 同一 bench 上下文):
+/// 回归版(upsert 写回 `RETURNING`)的 P25。
+///
+/// **这是机器相关的数字** —— 2026-11-04 在另一台机器上量到的是 33.3 ms,
+/// 本机量到 24.622 ms(本机快约 1.3×)。换机器就得重量,否则阈值会失效。
+pub const BUILD_INDEX_REGRESSION_MS: f64 = 24.622;
+
+/// 实测(同上,2026-11-16):修复后(upsert + `SELECT rowid`)的 P25。
+///
+/// 阈值必须落在这个值**之上**(修复后的代码不该被误红)、且落在
+/// [`BUILD_INDEX_REGRESSION_MS`] **之下**(回归版的代码必须被判红)。
+pub const BUILD_INDEX_FIXED_MS: f64 = 16.845;
 
 /// `build_index` —— 200 题 + 200 问答 重建全索引。
 ///
-/// **2026-11-04 重新标定:35 ms → 28 ms。**
-/// 35 ms 是 2026-10-04 按**中位数**定的(基线 23.28 ms + 50% 余量)。
-/// 换到 P25 之后它太松 —— 实测(同一台机器、同一 fixture、同一 bench 上下文):
+/// **2026-11-16 重新标定:28 ms → 21 ms。**
 ///
-/// | 版本 | P25 | min |
-/// |---|---|---|
-/// | 修复后(upsert + SELECT rowid) | 22.0 ms | 20.1 ms |
-/// | 回归版(写回 `RETURNING`) | 33.3 ms | 30.9 ms |
+/// 28 ms 是 2026-11-04 在**另一台机器**上标的(锚点:修复后 22.0 ms / 回归版 33.3 ms)。
+/// 2026-11-16 在本机实测同一 fixture、同一 bench 上下文:
 ///
-/// 35 ms 的上限**放回归版从底下溜过去了**。28 ms 落在两者之间:
-/// 修复后余量 27%,回归版超限 19% —— 两边都有实测支撑。
+/// | 版本 | P25 |
+/// |---|---|
+/// | 修复后(upsert + `SELECT rowid`) | 16.845 ms |
+/// | 回归版(写回 `RETURNING`) | 24.622 ms |
+///
+/// **28 ms 的阈值落在回归版之上** → 注入历史回归后门禁**仍然是绿的**(实测 rc=0,
+/// 见 `docs/reports/R-022-perf-gate-bootstrap.md`)。那个 28 是**机器相关**的绝对数字,
+/// 换台更快的机器它就抓不住自己要抓的回归 —— 又一次「codified 但不可用」。
+///
+/// 21.0 ms 落在两个实测锚点之间:修复后余量 25%,回归版超限 15%。
+///
+/// ⚠ **残余风险(留待下轮)**:阈值仍是**绝对值**,换机器仍需重量。
+/// 根治办法是让门禁**机器无关**:在同一轮 bench 里同时量「修复版」和「`RETURNING` 版」,
+/// 断言两者有可观的差距(而不是拿阈值跟另一个机器上的常数比)。
 /// 完整数据见 `docs/reports/R-PERF.md` §「门禁能抓住什么、抓不住什么」。
 pub const BUILD_INDEX: PerfBudget = PerfBudget {
     name: "build_index",
-    limit_ms: 28.0,
+    limit_ms: 21.0,
     // 已知回归版(`RETURNING` upsert)的实测 P25 —— 门禁要抓的就是它。
     // 生效阈值必须低于它(门禁每跑一次都自检这一条)。
     regression_ms: Some(BUILD_INDEX_REGRESSION_MS),
@@ -518,15 +537,15 @@ mod tests {
         assert!((0.0..1.0).contains(&GATE_QUANTILE));
     }
 
-    /// 门禁必须能抓住 2026-11-04 那类回归(实测数据,见 R-PERF.md)。
+    /// 门禁必须能抓住那类回归(实测数据,见 R-PERF.md / R-022)。
     ///
     /// 同一台机器、同一 fixture、同一 bench 上下文:
-    /// 修复后 P25 = 22.0 ms,回归版(`RETURNING`)P25 = 33.3 ms。
-    /// 28 ms 的阈值落在两者之间 —— 修好的代码过,回归的代码红。
+    /// 修复后 P25 = [`BUILD_INDEX_FIXED_MS`],回归版(`RETURNING`)P25 = [`BUILD_INDEX_REGRESSION_MS`]。
+    /// 阈值必须落在两者之间 —— 修好的代码过,回归的代码红。
     #[test]
     fn build_index_threshold_separates_fixed_from_regressed() {
-        let fixed_p25 = 22.0;
-        let regressed_p25 = 33.3;
+        let fixed_p25 = BUILD_INDEX_FIXED_MS;
+        let regressed_p25 = BUILD_INDEX_REGRESSION_MS;
         assert!(
             check(&BUILD_INDEX, fixed_p25).is_ok(),
             "修复后的代码不该被误红"
@@ -547,7 +566,7 @@ mod tests {
     /// 仍然判红。
     #[test]
     fn ci_scale_cannot_mask_the_returning_regression() {
-        let regressed_p25 = 33.3; // R-PERF.md:回归版(`RETURNING`)实测 P25
+        let regressed_p25 = BUILD_INDEX_REGRESSION_MS; // 回归版(`RETURNING`)实测 P25
         let ci_budget = BUILD_INDEX.effective(3.0);
         assert!(
             ci_budget.limit_ms < regressed_p25,
@@ -598,15 +617,36 @@ mod tests {
         assert_eq!(requested_scale_from_env(), None);
     }
 
+    /// 阈值必须落在两个**实测锚点**之间 —— 换机器重量时,这条会挡住"只改一边"。
+    #[test]
+    fn build_index_budget_sits_between_the_two_measured_anchors() {
+        // 绑到局部变量 —— 直接比常量会被 clippy 当成「常量断言」。
+        let limit = BUILD_INDEX.limit_ms;
+        let fixed = BUILD_INDEX_FIXED_MS;
+        let regressed = BUILD_INDEX_REGRESSION_MS;
+        assert!(
+            limit > fixed,
+            "阈值 {} ms 必须高于修复后的实测 P25 {} ms —— 否则修好的代码被误红",
+            limit,
+            fixed
+        );
+        assert!(
+            limit < regressed,
+            "阈值 {} ms 必须低于回归版的实测 P25 {} ms —— 否则门禁抓不住它要抓的回归",
+            limit,
+            regressed
+        );
+    }
+
     /// 门禁自检:生效阈值抓不住已知回归 → 门禁自己先失败。
     #[test]
     fn a_threshold_that_cannot_catch_the_known_regression_is_rejected() {
-        // 标定好的阈值:28 ms < 33.3 ms → 抓得住 ✓
+        // 标定好的阈值:21 ms < 24.622 ms → 抓得住 ✓
         assert!(catches_known_regression(
             &BUILD_INDEX,
             BUILD_INDEX.effective_limit_ms(1.0)
         ));
-        // CI 曾经的 ×3 阈值:84 ms > 33.3 ms → 抓不住 ✗
+        // CI 曾经的 ×3 阈值:63 ms > 24.622 ms → 抓不住 ✗
         assert!(!catches_known_regression(&BUILD_INDEX, 84.0));
         assert!(!catches_known_regression(
             &BUILD_INDEX,

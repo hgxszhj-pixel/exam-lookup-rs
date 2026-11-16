@@ -107,16 +107,64 @@ $ /usr/local/bin/cargo clippy --workspace --all-targets -- -D warnings
 - `every_effective_threshold_catches_its_known_regression` —— 每条预算的生效阈值都抓得住;
 - `run_op_turns_a_panic_into_an_error` —— panic → 失败,不是"没测到"。
 
-### 「能让它红」的证明
+### 缺陷 4(集成时新发现)—— 阈值是**机器相关**的绝对数字,换台更快的机器就抓不住回归
+
+上面三条修完、门禁"按设计"应该能抓住回归了。**集成方实跑验收时发现它抓不住**:
+
+2026-11-16 在**本机**(rustc 1.99.1,macOS)按计划 §2 实跑「人为把 SQL 改慢」——
+注入方式与 `index.rs` 注释里记的历史一致(upsert 写回 `RETURNING rowid`),
+同一 fixture、同一 bench 上下文:
+
+| 版本 | 本机实测 P25 | 阈值(28 ms,2026-11-04 在另一台机器上标的) | 门禁 |
+|---|---|---|---|
+| 修复后(upsert + `SELECT rowid`) | **16.845 ms** | 16.845 ≤ 28.0 | ✓ 绿 |
+| 回归版(写回 `RETURNING`) | **24.622 ms** | 24.622 ≤ 28.0 | ✓ **绿 —— 假绿!** |
+
+**28 ms 那个数是 2026-11-04 在另一台机器上标的**(锚点:修复后 22.0 ms / 回归版 33.3 ms)。
+本机快约 1.3×,于是同一个回归只到 24.6 ms,**从 28 ms 的阈值底下溜过去了** ——
+门禁在自己的 fixture 上**抓不住它存在的理由**。又是「codified 但不可用」。
+
+**修法**:按本机两个实测锚点重新标定阈值,并把锚点提成**具名常量**
+(`BUILD_INDEX_FIXED_MS` / `BUILD_INDEX_REGRESSION_MS`),单测不再硬编码数字
+(免得再次漂移);另加一条测试断言**阈值必须落在两个锚点之间** ——
+以后换机器重量时,只改一边会被这条挡住。
+
+| | 修复后 | 回归版 | 阈值 |
+|---|---|---|---|
+| 2026-11-04(A 机器) | 22.0 ms | 33.3 ms | 28.0 ms |
+| 2026-11-16(本机) | 16.845 ms | 24.622 ms | **21.0 ms** |
+
+### 「能让它红」的证明(**实跑**,不是断言)
 
 按计划 §2 的门禁自举原则,本 ticket 的验收要求**人为把某条 SQL 改慢**
 (等价于历史上的 `RETURNING` 回归)→ 门禁必须红(rc≠0)→ 恢复后绿。
 
-审计实测记录:注入同样的变慢,**旧 CI 配置(scale=3)下 rc=0(假绿灯)**,
-新配置(scale 被夹到 ≤1)下阈值 28 ms < 33.3 ms → **必然红**。
-本 ticket 把这条不再依赖"当时有没有人注入",而是**写成常跑断言**
-(`ci_scale_cannot_mask_the_returning_regression` 等 7 条)——
-门禁自己每天检查自己还抓不抓得住。
+**红**(注入 `RETURNING` 变体,`EXAM_PERF_BUDGET_SCALE=1`,与 CI 同配置):
+
+```
+$ EXAM_PERF_BUDGET_SCALE=1 cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
+├─ build_index   ✗ perf gate build_index
+│  perf 预算超限:build_index 实测 25.922 ms > 上限 21.000 ms
+│  (median 26.609 / min 24.742 / max 58.483)
+perf 预算门禁未通过(见上 ✗ 行) —— 退出码 1
+→ rc = 1   ✅ 门禁红了
+```
+
+**绿**(还原 `index.rs`):
+
+```
+$ EXAM_PERF_BUDGET_SCALE=1 cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
+├─ build_index   ✓ perf gate build_index
+│  p25 17.230 ms (median 17.695 / min 16.492 / max 21.751) ≤ 21.000 ms (scale 1)
+→ rc = 0   ✅ 门禁绿了
+```
+
+**对照:旧阈值(28 ms)下同样的注入是绿的** —— 即上面「缺陷 4」表里的
+「回归版 24.622 ms ≤ 28.0 ms → ✓ 绿」。所以这次的红是**阈值修好之后**才拿到的。
+
+除实跑之外,这条不再依赖"当时有没有人注入":门禁自己每天检查自己还抓不抓得住
+(`ci_scale_cannot_mask_the_returning_regression` 等 7 条常跑断言 +
+`build_index_budget_sits_between_the_two_measured_anchors` 锚点夹逼断言)。
 
 ---
 
@@ -127,4 +175,8 @@ $ /usr/local/bin/cargo clippy --workspace --all-targets -- -D warnings
   本轮所有结论都是**仅本地验证**。
 - 相对比较门禁(同 runner 上跟基准 commit 比)未做 —— 那是根治共享 runner 误红的正解,
   但需要 CI 基建,不在本 ticket 范围。
-- 预算阈值的绝对值仍按开发机标定,未随硬件差异重新标定。
+- **预算阈值仍是绝对值** —— 2026-11-16 已按本机重新标定(21.0 ms),但**换机器仍需重量**。
+  根治办法是让门禁**机器无关**:在同一轮 bench 里同时量「修复版」和「`RETURNING` 版」,
+  断言两者有可观差距(而不是拿阈值跟另一台机器上的常数比)。
+  做法上需要一个 `RowidStrategy` 之类的开关让 bench 能跑 RETURNING 变体 ——
+  这属于引擎 API 变更,本轮未做,留待下轮。

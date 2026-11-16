@@ -289,9 +289,10 @@ test result: ok. 150 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; fi
 2. **`WrongBookStore::remove` / `clear` 的签名仍是 `()`** —— 它们没法把写盘失败回传给
    调用方(`ui/wrong.rs:49` / `ui/wrong.rs:83`)。现在靠 `tracing::error!` 报出来。
    要改成 `Result` 需要同步改 UI 侧。
-3. **`state.rs:464` 的 settings 落盘也是裸 `std::fs::write`** —— 与本次修的
-   `wrongbook` 是同一类问题(审计 R-016 §「非原子写」)。属于 `state.rs`,
-   本次未动。
+3. ~~**`state.rs` 的 settings 落盘也是裸 `std::fs::write`**~~ —— **已修(2026-11-16)**:
+   code review(Standards 轴)发现「原子写」在本 crate 里有两份实现,于是合成
+   `crates/exam-app/src/atomic_write.rs` 一处(temp → fsync → rename),
+   `wrongbook.rs` 与 `state.rs` 都用它。详见 commit「按 code review 的 Standards 轴整改」。
 4. **`free_backup_path` 的 TOCTOU 窗口** —— 「查存在 → rename」之间有极小的竞态窗口。
    单进程桌面 app 场景下无实际风险;真要严谨可以用 `create_new` 先占位再 rename。
 5. **`WrongBook::add` 不刷新已存在条目的 `correct_answer` / `question` / `src`**(R-016

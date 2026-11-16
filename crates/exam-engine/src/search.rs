@@ -59,6 +59,15 @@ pub enum MatchKind {
 /// 4096 bytes ≈ 1300 个 CJK 字符,远大于任何题干长度,但能拦住 5MB 攻击。
 pub const MAX_QUERY_BYTES: usize = 4096;
 
+/// LIKE 兜底命中的 score 哨兵值 —— **必须低于任何 bm25 分数**。
+///
+/// SQLite 的 `bm25()` 返回**负值**(越小越相关)。旧实现把 LIKE 兜底硬编码成
+/// `0.0` → 调用方按 score 降序排时,**兜底命中(0.0)排在真实相关性命中(负数)之上**
+/// —— 检索质量直接被排序规则毁掉。
+///
+/// 取 -1000.0:`|bm25|` 在本仓库语料规模(1768 题)下 < 30,留足余量。
+const LIKE_FALLBACK_SCORE: f64 = -1000.0;
+
 /// 搜索查询参数。
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
@@ -195,11 +204,11 @@ fn try_like(conn: &Connection, q: &SearchQuery) -> Result<Vec<SearchHit>> {
     }
     let like_pat = format!("%{}%", escape_like(&needle));
     let mut stmt = conn
-        .prepare(
-            "SELECT id, src, question, answer, 0.0 FROM q \
+        .prepare(&format!(
+            "SELECT id, src, question, answer, {LIKE_FALLBACK_SCORE} FROM q \
              WHERE nq LIKE ? ESCAPE '\\' AND (? IS NULL OR src = ?) \
-             ORDER BY length(nq) LIMIT ?",
-        )
+             ORDER BY length(nq) LIMIT ?"
+        ))
         .map_err(|e| EngineError::other(format!("prepare like: {e}")))?;
     let bank = q.bank_filter.as_deref();
     let mapper = map_hit(MatchKind::Like);
@@ -278,11 +287,11 @@ fn try_like_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     }
     let like_pat = format!("%{}%", escape_like(&needle));
     let mut stmt = conn
-        .prepare(
-            "SELECT id, src, title, body, source_note, 0.0 FROM card \
+        .prepare(&format!(
+            "SELECT id, src, title, body, source_note, {LIKE_FALLBACK_SCORE} FROM card \
              WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' \
-             ORDER BY length(title) LIMIT ?",
-        )
+             ORDER BY length(title) LIMIT ?"
+        ))
         .map_err(|e| EngineError::other(format!("prepare like card: {e}")))?;
     let mapper = map_card_hit(MatchKind::Like);
     let mut rows = stmt
@@ -761,7 +770,6 @@ mod tests {
     /// (走 `search()` 钉不住:`search()` 先试 FTS,FTS 有命中就根本不会走 LIKE,
     /// 所以必须分别调两条路径。)
     #[test]
-    #[ignore = "R-016 P2-7 item 6: search.rs:193 LIKE 兜底 score 硬编码 0.0,排在负 bm25 之上;见 docs/reports/R-021-engine-known-defects-pinned.md"]
     fn like_fallback_score_never_outranks_fts_relevance_score() {
         let conn = fixture();
 

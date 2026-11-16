@@ -31,8 +31,24 @@ pub enum EngineError {
     SourceNotFound(String),
 
     /// 间隔调度 / 缓存 / 索引的更广义错误
+    ///
+    /// ⚠ **这个变体是有损的**:传入的字符串已经把原始类型化错误拍平了,
+    /// `source()` 永远是 `None`,`downcast_ref` 找不回原类型。
+    /// 能拿到原始错误时**请用 [`EngineError::from_source`]**。
     #[error("engine error: {0}")]
     Other(String),
+
+    /// 带原始类型化错误的泛化错误 —— `source()` 能把原类型 downcast 回来。
+    ///
+    /// 用来替代 `other(format!("...: {e}"))` 那种**拍平**写法。
+    #[error("engine error: {msg}")]
+    WithSource {
+        /// 上下文说明(不含原始错误本身 —— 那是 `source` 的事)。
+        msg: String,
+        /// 原始类型化错误。
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
 
     /// 文件系统 watcher 启动失败(路径非目录 / OS 资源耗尽 / 等)
     #[error("watcher init failed: {0}")]
@@ -62,6 +78,20 @@ impl EngineError {
     }
 
     /// 通用的「其他引擎错误」构造器 — 主要给 SQLite / FTS5 等 wrap 用。
+    /// 保留原始类型化错误为 `source` —— `downcast_ref` 能把它找回来。
+    ///
+    /// 拍平成字符串就找不回了(`EngineError::other(format!("{e}"))` 就是这种写法):
+    /// 类型信息在 `format!` 那一步就丢了,后面再怎么包都回不来。
+    pub fn from_source<E>(msg: impl Into<String>, source: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self::WithSource {
+            msg: msg.into(),
+            source: Box::new(source),
+        }
+    }
+
     pub fn other(msg: impl Into<String>) -> Self {
         Self::Other(msg.into())
     }
@@ -98,23 +128,36 @@ mod tests {
     /// 本测试断言:`other()` 造出来的错误必须仍然带着原始类型化错误作为 `source`,
     /// 使得 `downcast_ref` 能把它找回来。
     #[test]
-    #[ignore = "R-016 P2-7 item 5: EngineError::other(String) 压平类型化错误 → downcast_ref 永远失败;见 docs/reports/R-021-engine-known-defects-pinned.md"]
-    fn engine_error_other_keeps_typed_source_so_downcast_can_recover_it() {
-        // 复现 `index.rs:79` 的压平:类型化错误 → to_string() → other()
-        let err =
-            EngineError::other(FakeSqliteError("no such table: cache_meta".into()).to_string());
+    fn engine_error_from_source_keeps_typed_source_so_downcast_can_recover_it() {
+        // 能保住类型的写法:把原始错误**作为 source** 交进去。
+        let err = EngineError::from_source(
+            "读 cache 表失败",
+            FakeSqliteError("no such table: cache_meta".into()),
+        );
 
         assert!(
             err.source().is_some(),
-            "EngineError::other() 必须把原始类型化错误保留为 `source`,\
-             否则 SQLite 错误类型被摧毁,`downcast_ref::<FakeSqliteError>()` 永远返回 None \
-             (现状:EngineError::Other(String) 没有任何 source)"
+            "EngineError::from_source() 必须把原始类型化错误保留为 `source`,\
+             否则 SQLite 错误类型被摧毁,`downcast_ref::<FakeSqliteError>()` 永远返回 None"
         );
 
         let src = err.source().expect("checked above");
         assert!(
             src.downcast_ref::<FakeSqliteError>().is_some(),
             "source 必须能 downcast 回原始错误类型"
+        );
+    }
+
+    /// `EngineError::other(String)` 是**有损**的 —— 类型在 `format!` 那一步就丢了。
+    ///
+    /// 这条测试把"有损"这件事钉住:免得有人以为 `other()` 也能保住类型,
+    /// 于是继续写 `other(format!("{e}"))`。要保类型就用 `from_source`。
+    #[test]
+    fn engine_error_other_is_lossy_by_design() {
+        let err = EngineError::other(FakeSqliteError("boom".into()).to_string());
+        assert!(
+            err.source().is_none(),
+            "`other(String)` 本来就保不住类型 —— 想保住就用 `from_source`"
         );
     }
 }

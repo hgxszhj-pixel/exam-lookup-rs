@@ -14,23 +14,24 @@
 
 ### 1. 调度器吞掉缓存**读**错误 → 每 tick 全量重载,且无任何日志
 
-`scheduler.rs:134` 对缓存 `get` 的结果用 `.ok()` 压成"无缓存" →
+`crates/exam-engine/src/scheduler.rs:134` 对缓存 `get` 的结果用 `.ok()` 压成"无缓存" →
 `should_refresh` 恒为 `true` → **每个 source 每个 tick 都全量重载**(实测每 500ms 一次全量解析),
 调用方完全看不到失败。
 
 ### 2. 调度器吞掉缓存**写**错误 → 缓存永不更新,同样静默
 
-`scheduler.rs:210`:`let _ = self.cache.lock()...upsert(&entry);` —— 结果整个丢弃。
+`crates/exam-engine/src/scheduler.rs:210`:`let _ = self.cache.lock()...upsert(&entry);` —— 结果整个丢弃。
 写失败 → 缓存不更新 → 与上一条同一种"每 tick 全量重载",同样没有信号。
 
 ### 3. 6 处 `.expect("cache mutex poisoned")` → 中毒即 panic 打死调度线程
 
-`scheduler.rs` 的 132 / 197 / 228(生产代码)与 382 / 416 / 461(测试)。
+`crates/exam-engine/src/scheduler.rs` 的 132 / 197 / 228(生产代码)与 382 / 416 / 461(测试)。
 锁中毒(持锁期间 panic)之后,后续每次访问缓存都 panic,调度线程直接死掉。
 
 ### 4. `should_refresh` 忽略 interval → 源的分档档位形同虚设
 
 ```rust
+// crates/exam-engine/src/cache.rs:96
 pub fn should_refresh(entry: Option<&CacheEntry>, _interval: Interval, now: i64) -> bool
 ```
 参数名带下划线前缀 = 根本没被用。是否刷新只看缓存条目自己的 `ttl_secs`,
@@ -39,6 +40,7 @@ pub fn should_refresh(entry: Option<&CacheEntry>, _interval: Interval, now: i64)
 ### 5. `load_json_bounded` 的 TOCTOU → 64 MiB 上限可被绕过
 
 ```rust
+// crates/exam-engine/src/source/mod.rs:159
 let meta = std::fs::metadata(path)?;      // 看大小
 if meta.len() > max_bytes { return Err(...) }
 std::fs::read(path)?                       // 再读 —— 两次调用之间文件可以变大
@@ -47,7 +49,7 @@ std::fs::read(path)?                       // 再读 —— 两次调用之间�
 
 ### 6. `_src`(语料库定义句)被塞进 `tags`
 
-`crawl_cards.rs` 把卡片的 `_src`(来源说明)截断到 60 字后 push 进 `tags`。
+`crates/exam-engine/src/source/crawl_cards.rs:191` 把卡片的 `_src`(来源说明)截断到 60 字后 push 进 `tags`。
 `tags` 是**分类命名空间**(章节 / 书名),混入归属说明会污染标签展示,并混进卡片检索。
 
 > **集成方补的一条(原实现只做了一半)**:`_src` 被挪到 `CardItem.source_note`

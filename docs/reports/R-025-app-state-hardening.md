@@ -58,11 +58,12 @@ Err(e) if e == "已有重建在进行" => { /* skip */ }
 
 | 缺陷 | 修法 |
 |---|---|
-| H4 | 每个 watcher 线程持有**自己的**停止信号,不再共用 `AppState.watcher_enabled`;`stop` 后旧线程**可验证地**退出(`is_some` 的 slot 判断不够 —— 见新增测试) |
-| L8 | 字符串相等 → **类型化错误枚举**,控制流不再依赖文案 |
-| L1 | 默认 data_root 可被配置覆盖;默认 db_path 落到 app 自己的配置/数据目录(不再是相对 CWD) |
-| L2 | 区分"文件不存在"与"读/解析失败";失败不得被写回覆盖用户真实配置 |
-| — | `DbStatus` 补 `Loading` 态;逐条清理过期 `#[allow(dead_code)]`(用了就删抑制器,没用就删代码) |
+| H4 | `crates/exam-app/src/state.rs:453`(`ensure_watcher`)/ `:500`(`stop_watcher`)/ `:386`(`watcher_consumer_loop`)—— 每个 watcher 线程持有**自己的**停止信号,不再共用 `AppState.watcher_enabled`;`stop` 后旧线程**可验证地**退出(`is_some` 的 slot 判断不够 —— 见新增测试) |
+| L8 | `crates/exam-app/src/state.rs:558`(`RebuildError` 枚举)+ `:375`(`rebuild_index`)—— 字符串相等 → **类型化错误枚举**,控制流不再依赖文案 |
+| L1 | `crates/exam-app/src/state.rs:91`(`default_data_root`)/ `:95`(`default_db_path`)—— 默认 data_root 可被配置覆盖;默认 db_path 落到 app 自己的配置/数据目录(不再是相对 CWD) |
+| L2 | `crates/exam-app/src/state.rs:704`(`load_settings`)/ `:709`(`load_settings_at`)—— 区分"文件不存在"与"读/解析失败";失败不得被写回覆盖用户真实配置 |
+| — | `crates/exam-app/src/state.rs:150`(`DbStatus`)—— 补 `Loading` 态;逐条清理过期 `#[allow(dead_code)]`(用了就删抑制器,没用就删代码) |
+| **回归**(集成时修回) | `crates/exam-app/src/state.rs:255` —— 实现过程中把原本会传播的 `create_dir_all(...)?` 换成了 `let _ = ...`(静默吞错,违反 `coding-style.md`)。集成时改回 `tracing::warn!`,保住"建目录失败"这个信号本身 |
 
 ---
 

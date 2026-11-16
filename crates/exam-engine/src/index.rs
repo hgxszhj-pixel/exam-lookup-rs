@@ -270,13 +270,13 @@ impl IndexBuilder {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| EngineError::other(format!("begin rebuild tx: {e}")))?;
+            .map_err(|e| EngineError::from_source("begin rebuild tx", e))?;
         // 破坏段 + 填充段共用一个事务:任何一步失败 → 整体回滚 → 旧索引原样保留。
         truncate_in_tx(&tx)?;
         let stats = populate_in_tx(&tx, data_root)?;
         upsert_meta(&tx, "last_rebuild_at", &now_iso8601())?;
         tx.commit()
-            .map_err(|e| EngineError::other(format!("commit rebuild: {e}")))?;
+            .map_err(|e| EngineError::from_source("commit rebuild", e))?;
         tracing::info!(
             banks = stats.banks,
             questions = stats.questions,
@@ -339,13 +339,13 @@ impl IndexBuilder {
 /// 清空一旦独立提交,后续填充失败就会在磁盘上留下一个空库。
 fn truncate_in_tx(tx: &Transaction<'_>) -> Result<()> {
     tx.execute("DELETE FROM q", [])
-        .map_err(|e| EngineError::other(format!("delete q: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete q", e))?;
     tx.execute("DELETE FROM q_fts", [])
-        .map_err(|e| EngineError::other(format!("delete q_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete q_fts", e))?;
     tx.execute("DELETE FROM card", [])
-        .map_err(|e| EngineError::other(format!("delete card: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete card", e))?;
     tx.execute("DELETE FROM card_fts", [])
-        .map_err(|e| EngineError::other(format!("delete card_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete card_fts", e))?;
     Ok(())
 }
 
@@ -909,13 +909,13 @@ pub fn build_with_source<S: Source>(
     conn.execute_batch(CREATE_META)
         .map_err(|e| EngineError::other(format!("create meta: {e}")))?;
     conn.execute("DELETE FROM q", [])
-        .map_err(|e| EngineError::other(format!("delete q: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete q", e))?;
     conn.execute("DELETE FROM q_fts", [])
-        .map_err(|e| EngineError::other(format!("delete q_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete q_fts", e))?;
     conn.execute("DELETE FROM card", [])
-        .map_err(|e| EngineError::other(format!("delete card: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete card", e))?;
     conn.execute("DELETE FROM card_fts", [])
-        .map_err(|e| EngineError::other(format!("delete card_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("delete card_fts", e))?;
 
     let tx = conn
         .unchecked_transaction()

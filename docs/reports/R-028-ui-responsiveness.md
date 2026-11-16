@@ -14,7 +14,7 @@
 
 ### M4a — 搜索跑在 UI 线程上,每敲一键一次全表扫描
 
-`ui/ask.rs` 与 `ui/cards.rs` 都把 `oninput` 直接接到 `state.search(...)` / `state.search_cards(...)`:
+`crates/exam-app/src/ui/ask.rs` 与 `crates/exam-app/src/ui/cards.rs` 都把 `oninput` 直接接到 `state.search(...)` / `state.search_cards(...)`:
 
 - 查询**同步跑在 Dioxus UI 线程**上 → 窗口卡住;
 - 搜索的 LIKE 兜底是 `q.nq LIKE '%…%'`(**全表扫描**,题库约 1768 行);
@@ -23,24 +23,24 @@
 
 ### L6 — 练习页永远是同样 20 题
 
-`ui/practice.rs`:`conn.prepare("SELECT id, src, question, answer FROM q LIMIT 20")`
+`crates/exam-app/src/ui/practice.rs:111`:`conn.prepare("SELECT id, src, question, answer, type FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2")`
 —— 没有 `ORDER BY`,也没有 `OFFSET`。行序是 SQLite 随便给的,**每次会话都一样**,
 而且用户永远练不到第 21 题往后。
 
 ### L6b — 映射失败的行被静默丢弃
 
-`rs.filter_map(|r| r.ok()).collect()` —— 列读不出来的行(例如 `question` 是 NULL)
+`crates/exam-app/src/ui/practice.rs:85` 提到的 `rs.filter_map(|r| r.ok()).collect()` —— 列读不出来的行(例如 `question` 是 NULL)
 被直接丢掉,用户只看到"题变少了",没有任何提示。
 
 ### L6c — 错题本写入错误被丢弃
 
-`let _ = state.wrong_book.add(...)` —— 判了分,但写失败时题目**没进错题本**,UI 也不提示。
+`crates/exam-app/src/ui/practice.rs:353` 的 `let _ = state.wrong_book.add(...)` —— 判了分,但写失败时题目**没进错题本**,UI 也不提示。
 
 ---
 
 ## 修法
 
-- **M4a**:新增 `SearchExecutor` —— 后台 OS 线程 + `mpsc` 任务队列 + **防抖窗口**(生产 250ms),
+- **M4a**:新增 `SearchExecutor`(`crates/exam-app/src/ui/common.rs:42`)—— 后台 OS 线程 + `mpsc` 任务队列 + **防抖窗口**(生产 250ms),
   查询跑在后台线程,结果经 `oneshot` 回 UI 线程(`signal` 只能在 UI 线程写,同
   `ui/settings.rs` 已有的"重建索引"模式)。**代际号**:每次输入 +1,回填前先比对,
   过期结果直接丢弃;被更新请求取代的旧请求其发送端被 drop → 接收端拿到"作废"。
@@ -69,6 +69,9 @@ $ /usr/local/bin/cargo clippy --workspace --all-targets -- -D warnings
 - `ask_page_contains_search_box` / `cards_page_contains_search_box_and_hint` / SSR 渲染断言。
 
 ### 中断残留(集成方修的)
+
+> 行号对应当前集成分支:`ui/common.rs:42`(`SearchExecutor`)、
+> `ui/practice.rs:111`(有序 + 带偏移的批量查询)、`ui/practice.rs:353`(错题本写入错误不再丢弃)。
 
 合并不是秒过的 —— agent 停在 practice 页做一半,留下三处编译错误:
 
