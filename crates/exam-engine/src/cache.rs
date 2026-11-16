@@ -90,15 +90,45 @@ pub fn now_secs() -> i64 {
 ///
 /// 规则:
 /// - 无 entry → true(首次必须加载)
-/// - `status == Expired` → true
-/// - `age >= ttl_secs` → true(到点了)
-/// - 否则 false
-pub fn should_refresh(entry: Option<&CacheEntry>, _interval: Interval, now: i64) -> bool {
+/// - `status == Expired` → true(上次 load 失败标记 / 已超期)
+/// - `age >= 生效 ttl` → true(到点了)
+///
+/// **生效 ttl = `min(entry.ttl_secs, interval.as_secs())`**(见 [`effective_ttl_secs`]):
+/// `entry.ttl_secs` 是**写入那一刻**抄下来的快照,`interval` 是 source **现在**的档位。
+pub fn should_refresh(entry: Option<&CacheEntry>, interval: Interval, now: i64) -> bool {
     let Some(e) = entry else { return true };
     if e.status == CacheStatus::Expired {
         return true;
     }
-    e.age_secs(now) >= e.ttl_secs as i64
+    e.age_secs(now) >= effective_ttl_secs(e.ttl_secs, interval) as i64
+}
+
+/// 生效 TTL:存量快照与 live 档位取「更早到期」的那个。
+///
+/// - `stored_ttl_secs` —— 写入那一刻从 `interval` 抄下来的快照,是「数据至少这么新」的承诺。
+/// - `interval` —— source **现在**的刷新档位。
+///
+/// 取 `min` 而不是「interval 直接替换 ttl」,理由:
+/// 1. 既有契约「age >= entry.ttl_secs → 刷新」不能被推翻(`should_refresh_at_ttl_boundary_due`
+///    钉着它),否则一次档位调慢就会让存量数据立刻超期 —— 宁可早刷新,不可晚刷新。
+/// 2. 档位**调快**立刻生效(这正是 R-016 P2-7 记的缺陷);档位**调慢**在下次写入新 ttl 后生效
+///    (写入发生在下一次刷新时,所以最迟一个旧周期内收敛)。
+pub fn effective_ttl_secs(stored_ttl_secs: u64, interval: Interval) -> u64 {
+    stored_ttl_secs.min(interval.as_secs())
+}
+
+/// 损坏行的 TTL 回退值。
+///
+/// DB 里 `ttl_secs = -1` 是损坏数据(R-016 P2-7 item 2)。两种「修法」都会制造刷新风暴:
+/// - 当作 `0` → 永远超期 → 每个 tick 重载;
+/// - 当作 `u64::MAX`(`as u64` 的直接后果)→ `u64::MAX as i64` 变回 `-1` → `age >= -1` 恒真。
+///
+/// 回落**最保守档**(`Interval::Slow`):既不当成「马上过期」,也不当成「永不过期」。
+pub const CORRUPT_TTL_FALLBACK_SECS: u64 = Interval::Slow.as_secs();
+
+/// 查 source 的 live 档位(registry 里查不到这个 source → `None`,退回存量快照)。
+fn live_interval(source_id: &str) -> Option<Interval> {
+    crate::source::find_source(source_id).map(|s| s.interval())
 }
 
 /// 根据 age 推导当前 status(纯函数)。
@@ -140,30 +170,54 @@ CREATE INDEX IF NOT EXISTS idx_cache_meta_status ON cache_meta(status);
 ///    写 `status: Expired`),必须保留 —— 不能被"按 age 重算"抹掉,
 ///    否则 UI/CLI 就看不出"上次 load 失败"。
 /// 2. 写时是 `Fresh`/`Stale` → 上次 load 成功 → status 按**读取时刻**重算
-///    (`compute_status(fetched_at, ttl_secs, now)`)。
+///    (`compute_status(fetched_at, 生效 ttl, now)`)。
 ///    DB 里存的是"写入那一刻"的状态,时间一走它就过期了;
 ///    直接读出来会让 `exam-cli cache list` 把一小时前写的条目报成 fresh,
 ///    `should_refresh`(依赖 status)也拿到过期的判断依据。
+///
+/// **生效 ttl = `min(存量 ttl 快照, live interval)`**(`effective_ttl_secs`):
+/// live interval 必须流到读路径,否则存量行的 status 仍按旧 ttl 算成 `Expired`,
+/// `should_refresh` 的 `Expired` 短路分支会抢在 interval 之前返回 —— 档位就永远不生效。
+/// `interval = None` 时(registry 里查不到这个 source)退回存量快照。
+///
+/// **负 TTL**(损坏行)不再 `as u64` 读成 `u64::MAX`,而是回落到
+/// [`CORRUPT_TTL_FALLBACK_SECS`]。
 ///
 /// 判据成立的原因:scheduler 成功时写 `compute_status(now, ttl, now)` = `Fresh`
 /// (age=0 < ttl,所有 `Interval` 的 ttl ≥ 1s),失败时写 `Expired`。
 ///
 /// 列顺序与 `SELECT` 一致:0=source_id 1=fetched_at 2=ttl_secs 3=status
 /// 4=banks 5=questions 6=notes。
-fn row_to_entry(row: &rusqlite::Row<'_>, now: i64) -> rusqlite::Result<CacheEntry> {
+fn row_to_entry(
+    row: &rusqlite::Row<'_>,
+    now: i64,
+    interval: Option<Interval>,
+) -> rusqlite::Result<CacheEntry> {
+    let source_id: String = row.get(0)?;
     let fetched_at: i64 = row.get(1)?;
-    let ttl_secs: u64 = row.get::<_, i64>(2)? as u64;
+    // 负 TTL = 损坏行:`as u64` 会读成 u64::MAX → `u64::MAX as i64` = -1 → 恒真 → 永久刷新风暴。
+    let stored_ttl: i64 = row.get(2)?;
+    let ttl_secs = if stored_ttl < 0 {
+        CORRUPT_TTL_FALLBACK_SECS
+    } else {
+        stored_ttl as u64
+    };
+    let live = interval.or_else(|| live_interval(&source_id));
+    let effective_ttl = match live {
+        Some(iv) => effective_ttl_secs(ttl_secs, iv),
+        None => ttl_secs,
+    };
     let stored = CacheStatus::parse(&row.get::<_, String>(3)?).unwrap_or(CacheStatus::Expired);
     let status = match stored {
         // 写时的失败标记 —— 保留
         CacheStatus::Expired => CacheStatus::Expired,
-        // 上次成功 → 按读取时刻重算
-        _ => compute_status(fetched_at, ttl_secs, now),
+        // 上次成功 → 按读取时刻 + 生效 ttl 重算
+        _ => compute_status(fetched_at, effective_ttl, now),
     };
     Ok(CacheEntry {
-        source_id: row.get(0)?,
+        source_id,
         fetched_at,
-        ttl_secs,
+        ttl_secs: effective_ttl,
         status,
         banks: row.get::<_, i64>(4)? as usize,
         questions: row.get::<_, i64>(5)? as usize,
@@ -231,7 +285,11 @@ impl CacheStore {
         Ok(())
     }
 
-    pub fn get(&self, source_id: &str) -> Result<Option<CacheEntry>> {
+    /// 读一条 cache 行。
+    ///
+    /// `interval` 是调用方(source)**现在**的刷新档位,必须传进来:存量行的 ttl / status
+    /// 要按 live 档位重算,否则改档位对存量行无效(R-016 P2-7 item 1)。
+    pub fn get(&self, source_id: &str, interval: Interval) -> Result<Option<CacheEntry>> {
         let now = now_secs();
         let mut stmt = self
             .conn
@@ -241,12 +299,16 @@ impl CacheStore {
             )
             .map_err(|e| EngineError::schema("<cache get>", e.to_string()))?;
         let row = stmt
-            .query_row(params![source_id], |r| row_to_entry(r, now))
+            .query_row(params![source_id], |r| row_to_entry(r, now, Some(interval)))
             .optional()
             .map_err(|e| EngineError::schema("<cache get>", e.to_string()))?;
         Ok(row)
     }
 
+    /// 列出全部 cache 行。
+    ///
+    /// `list` 不知道每个 source 的 live 档位 → 传 `None`,由 `row_to_entry` 按 `source_id`
+    /// 到 source 注册表里查;查不到(比如 source 已下线)就退回存量 ttl 快照。
     pub fn list(&self) -> Result<Vec<CacheEntry>> {
         let now = now_secs();
         let mut stmt = self
@@ -257,7 +319,7 @@ impl CacheStore {
             )
             .map_err(|e| EngineError::schema("<cache list>", e.to_string()))?;
         let rows = stmt
-            .query_map([], |r| row_to_entry(r, now))
+            .query_map([], |r| row_to_entry(r, now, None))
             .map_err(|e| EngineError::schema("<cache list>", e.to_string()))?;
         let mut out = Vec::new();
         for row in rows {
@@ -389,7 +451,7 @@ mod tests {
             notes: Some("unit-test".into()),
         };
         store.upsert(&entry).unwrap();
-        let got = store.get("json_banks").unwrap().unwrap();
+        let got = store.get("json_banks", Interval::Slow).unwrap().unwrap();
         assert_eq!(got, entry, "刚写入就读取:字段与 status 都应一致");
 
         // 更新覆盖
@@ -398,7 +460,7 @@ mod tests {
         updated.status = CacheStatus::Stale;
         updated.questions = 1761;
         store.upsert(&updated).unwrap();
-        let got2 = store.get("json_banks").unwrap().unwrap();
+        let got2 = store.get("json_banks", Interval::Slow).unwrap().unwrap();
         assert_eq!(got2.source_id, updated.source_id);
         assert_eq!(got2.fetched_at, updated.fetched_at);
         assert_eq!(got2.questions, updated.questions);
@@ -447,7 +509,7 @@ mod tests {
             })
             .unwrap();
 
-        let got = store.get("stale_but_stored_fresh").unwrap().unwrap();
+        let got = store.get("stale_but_stored_fresh", Interval::Slow).unwrap().unwrap();
         assert_eq!(
             got.status,
             CacheStatus::Expired,
@@ -483,7 +545,7 @@ mod tests {
         drop(store);
 
         let reopened = CacheStore::open(&tmp).unwrap();
-        let got = reopened.get("json_banks").unwrap().unwrap();
+        let got = reopened.get("json_banks", Interval::Slow).unwrap().unwrap();
         assert_eq!(got.fetched_at, 100);
         assert_eq!(got.banks, 16);
 
@@ -517,8 +579,8 @@ mod tests {
             .unwrap();
 
         store.delete("a").unwrap();
-        assert!(store.get("a").unwrap().is_none());
-        assert!(store.get("b").unwrap().is_some());
+        assert!(store.get("a", Interval::Slow).unwrap().is_none());
+        assert!(store.get("b", Interval::Slow).unwrap().is_some());
 
         store.clear().unwrap();
         assert!(store.list().unwrap().is_empty());
@@ -527,7 +589,7 @@ mod tests {
     #[test]
     fn cache_store_get_missing_returns_none() {
         let store = CacheStore::open_in_memory().unwrap();
-        assert!(store.get("nonexistent").unwrap().is_none());
+        assert!(store.get("nonexistent", Interval::Slow).unwrap().is_none());
     }
 
     #[test]
@@ -571,7 +633,7 @@ mod tests {
                 notes: None,
             };
             store.upsert(&entry).unwrap();
-            assert!(store.get(&format!("k{i}")).unwrap().is_some());
+            assert!(store.get(&format!("k{i}"), Interval::Slow).unwrap().is_some());
         }
         assert_eq!(store.list().unwrap().len(), 50);
     }
@@ -596,7 +658,6 @@ mod tests {
     ///
     /// 修复前:两个档位返回**完全相同**的结果(都是 false,因为只比 `ttl_secs=3600`)。
     #[test]
-    #[ignore = "R-016 P2-7 item 1: should_refresh 忽略 _interval 参数(cache.rs:96);见 docs/reports/R-021-engine-known-defects-pinned.md"]
     fn should_refresh_honours_interval_tier_not_only_stored_ttl() {
         // 存量行:写入时 source 是 Slow 档(ttl=3600),100 秒前抓取。
         // age=100 < ttl=3600 → status=Fresh,行本身自洽。
@@ -638,7 +699,6 @@ mod tests {
     /// (a) 症状 —— `should_refresh` 不得恒为 true;
     /// (b) 机理 —— 读出来的 `ttl_secs` 不得是 `u64::MAX`。
     #[test]
-    #[ignore = "R-016 P2-7 item 2: 负 TTL 经 `as u64` 变 u64::MAX(cache.rs:155)→ 永久刷新风暴;见 docs/reports/R-021-engine-known-defects-pinned.md"]
     fn negative_ttl_row_does_not_become_u64_max_refresh_interval() {
         let store = CacheStore::open_in_memory().unwrap();
         let now = now_secs();
@@ -663,7 +723,10 @@ mod tests {
             )
             .unwrap();
 
-        let entry = store.get("corrupt").unwrap().expect("entry must exist");
+        let entry = store
+            .get("corrupt", Interval::Slow)
+            .unwrap()
+            .expect("entry must exist");
 
         // (a) 症状:不得恒为"该刷新"
         assert!(

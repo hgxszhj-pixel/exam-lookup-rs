@@ -21,7 +21,8 @@
 //!
 //! 与题库 source(`JsonBanksSource`)的区别:
 //! - 不跳任何文件(全部 `*问答.json` 都载入)
-//! - 每条 `questions[]` 转 `CardItem { id, title=q, body=a, tags=[chapter, _book] }`
+//! - 每条 `questions[]` 转 `CardItem { id, title=q, body=a, tags=[chapter, _book], source_note=_src }`
+//!   (`_src` 是语料库定义句 → 归属说明,**不进 `tags`**;`tags` 只装分类信息)
 //! - `LoadResult.questions = vec![]`(问答材料非考试题),`LoadResult.cards` 填满
 //!
 //! 文件名 glob:`<bank>-问答.json`(任意前缀 + `-问答.json`)与 `<bank>问答.json`(无连字符)
@@ -104,7 +105,8 @@ impl Source for CrawlCardsSource {
 
             // 逐文件隔离(P0-1):坏文件记 issue 后 continue
             match load_one_card_file(&path, bank_id) {
-                Ok(result) => {
+                Ok((result, mut file_issues)) => {
+                    issues.append(&mut file_issues);
                     if !result.cards.is_empty() {
                         results.push(result);
                     }
@@ -158,7 +160,14 @@ struct RawCard {
     tested: Option<String>,
 }
 
-fn load_one_card_file(path: &Path, bank_id: BankId) -> Result<LoadResult, EngineError> {
+/// 读一个 `crawl/*问答.json`。
+///
+/// 返回 `(LoadResult, Vec<LoadIssue>)`:文件级 issue(如「有卡片缺问句,已跳过」)
+/// 与硬错误分开 —— 坏卡片不该让整个文件被丢弃。
+fn load_one_card_file(
+    path: &Path,
+    bank_id: BankId,
+) -> Result<(LoadResult, Vec<LoadIssue>), EngineError> {
     // Step 1.3: 用 `load_json_bounded` 替裸 `fs::read` — 64 MiB cap 防 OOM。
     let bytes = crate::source::load_json_bounded(path, crate::source::MAX_JSON_BYTES)?;
     let raw: RawCardFile =
@@ -169,11 +178,20 @@ fn load_one_card_file(path: &Path, bank_id: BankId) -> Result<LoadResult, Engine
     // 旧实现按 `<bank>-<num>` 直接生成 id → 同名卡片在 `card` 表被 `INSERT OR REPLACE`
     // 静默顶掉(实测丢 230 张)。这里保证**文件内 id 唯一**。
     let mut used_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // 缺问句的畸形卡片计数(文件级留痕用)
+    let mut skipped_without_question: usize = 0;
     for (idx, raw_card) in raw.questions.into_iter().enumerate() {
         let q = raw_card.q.unwrap_or_default();
         let a = raw_card.a.unwrap_or_default();
-        // 跳过完全空的(q + a 都空)
+        // 跳过完全空的(q + a 都空):占位符,不是卡片
         if q.trim().is_empty() && a.trim().is_empty() {
+            continue;
+        }
+        // 有内容但**没有问句** → 畸形卡片:卡片的身份就是问题(title = q),
+        // 空标题的卡片既没法展示也没法检索 → 跳过,并在文件级留痕(不静默)。
+        // (有问句没答案是合法的:问题本身就是卡片内容,body 为空。)
+        if q.trim().is_empty() {
+            skipped_without_question += 1;
             continue;
         }
 
@@ -188,13 +206,13 @@ fn load_one_card_file(path: &Path, bank_id: BankId) -> Result<LoadResult, Engine
                 tags.push(bk);
             }
         }
-        // _src = 语料库定义句 — 截前 60 字作为来源 tag(避免过长)
-        if let Some(src) = raw_card.src {
-            let trimmed: String = src.chars().take(60).collect();
-            if !trimmed.is_empty() {
-                tags.push(trimmed);
-            }
-        }
+        // _src = 语料库定义句(来源说明)—— **不进 tags**:
+        // tags 是分类命名空间(章节 / 书名),混入归属说明会污染 tag 展示与卡片检索。
+        // 全文保留:旧实现截断到 60 字,那是为了给 tag 控长度,现在有独立字段就不必截了。
+        let source_note = raw
+            .src
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         // id: <bank>-<num or idx> 保持稳定(同一文件多次载入不变);
         // 重名时追加序号,保证文件内唯一(见上面的 used_ids)。
@@ -214,15 +232,28 @@ fn load_one_card_file(path: &Path, bank_id: BankId) -> Result<LoadResult, Engine
             title: q,
             body: a,
             tags,
+            source_note,
         });
     }
 
-    Ok(LoadResult {
-        bank_id,
-        meta: None,
-        questions: Vec::new(),
-        cards,
-    })
+    let mut issues = Vec::new();
+    if skipped_without_question > 0 {
+        issues.push(LoadIssue {
+            source_id: ID.to_string(),
+            path: path.to_path_buf(),
+            message: format!("{skipped_without_question} 张卡片缺少问题字段(q),已跳过"),
+        });
+    }
+
+    Ok((
+        LoadResult {
+            bank_id,
+            meta: None,
+            questions: Vec::new(),
+            cards,
+        },
+        issues,
+    ))
 }
 
 // 自动注册到全局 source 注册表
@@ -394,6 +425,78 @@ mod tests {
             .unwrap();
         assert_eq!(bank.cards.len(), 1, "全空 q+a 跳过");
         assert_eq!(bank.cards[0].title, "正常问");
+    }
+
+    /// T4c:`_src`(语料库定义句 / 来源说明)不得混进 `tags`。
+    ///
+    /// `tags` 是**分类命名空间**(章节 / 书名)。修复前 `_src` 被截断到 60 字后 push 进
+    /// tags → 归属说明污染 tag 展示与卡片检索。
+    #[test]
+    fn src_definition_is_not_mixed_into_tags() {
+        let tmp = fixture_dir();
+        let results = CrawlCardsSource.load(tmp.path()).unwrap().results;
+        let bank = &results[0]; // 示例-问答
+        let card = &bank.cards[0];
+        assert!(
+            !card.tags.iter().any(|t| t.contains("语料库")),
+            "`_src` 不得出现在 tags 里(实际 tags = {:?})",
+            card.tags
+        );
+        assert_eq!(
+            card.tags,
+            vec!["第一章".to_string(), "示例书".to_string()],
+            "tags 只装分类信息"
+        );
+    }
+
+    /// 畸形卡片:有答案但**没有问句** → 跳过并留痕,不得产出空标题的卡片。
+    ///
+    /// 修复前:`q.unwrap_or_default()` 造出空标题的卡片,流进 DB 与 UI。
+    /// 卡片的身份就是问题(title = q),空标题既没法展示也没法检索。
+    #[test]
+    fn card_without_question_is_skipped_and_reported() {
+        let dir = tempdir::TempDir::new("exam-engine-crawl-noq").unwrap();
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&crawl).unwrap();
+        std::fs::write(
+            crawl.join("无问句-问答.json"),
+            r#"{"questions":[
+                {"num": 1, "q": "", "a": "只有答案没有问句"},
+                {"num": 2, "q": "正常问", "a": "正常答"}
+            ]}"#,
+        )
+        .unwrap();
+
+        let outcome = CrawlCardsSource.load(dir.path()).unwrap();
+        let cards = &outcome.results[0].cards;
+        assert_eq!(cards.len(), 1, "没有问句的卡片必须跳过");
+        assert_eq!(cards[0].title, "正常问");
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|i| i.message.contains("缺少问题")),
+            "跳过畸形卡片必须留痕,不能静默丢弃:issues = {:?}",
+            outcome.issues.iter().map(|i| &i.message).collect::<Vec<_>>()
+        );
+    }
+
+    /// 有问句、没答案 → 保留:问题本身就是卡片内容(body 为空)。
+    #[test]
+    fn card_without_answer_is_kept_with_empty_body() {
+        let dir = tempdir::TempDir::new("exam-engine-crawl-noa").unwrap();
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&crawl).unwrap();
+        std::fs::write(
+            crawl.join("无答案-问答.json"),
+            r#"{"questions": [{"num": 1, "q": "只有问句", "a": ""}]}"#,
+        )
+        .unwrap();
+
+        let outcome = CrawlCardsSource.load(dir.path()).unwrap();
+        assert_eq!(outcome.results[0].cards.len(), 1);
+        assert_eq!(outcome.results[0].cards[0].title, "只有问句");
+        assert_eq!(outcome.results[0].cards[0].body, "");
     }
 
     #[test]

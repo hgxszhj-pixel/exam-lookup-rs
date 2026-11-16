@@ -12,7 +12,6 @@
 //! - 不重试:load 失败 → 仍写 cache(notes 标 error),防雪崩(对齐 R-007)
 
 use crate::cache::{compute_status, should_refresh, CacheEntry, CacheStatus, CacheStore};
-#[cfg(test)]
 use crate::error::EngineError;
 use crate::source::{Interval, LoadResult, Source};
 use std::path::Path;
@@ -43,6 +42,16 @@ struct ScheduleEntry {
     attempts: u32,
     /// 允许再次 `load` 的最早时间(epoch secs);`None` 表示无退避。
     next_retry_at: Option<i64>,
+}
+
+/// 单个 source 的调度计划(内部)。
+struct SourcePlan {
+    /// 在 `Scheduler::entries` 里的下标。
+    index: usize,
+    /// 本轮是否需要 load。
+    due: bool,
+    /// cache **读**错误 —— 该 source 的缓存新鲜度未知,错误必须上报给调用方。
+    cache_error: Option<String>,
 }
 
 /// 一次 tick 的结果(便于测试 + CLI 输出)。
@@ -117,47 +126,139 @@ impl Scheduler {
     /// 纯函数:返回应该触发的 entry 索引。
     ///
     /// 不实际 load,只读 cache + `last_run`,便于单测。
-    pub fn due_indices(&self, now: i64) -> Vec<usize> {
-        let mut due = Vec::new();
+    ///
+    /// 错误语义:
+    /// - `Err` —— cache mutex 被 poison / 不可用 → **把错误返回给调用方**,不 panic。
+    ///   一次「持锁期间的 panic」不该让之后每个 tick 都 panic 掉调度线程。
+    /// - 单个 source 的 cache **读**错误不算致命:该 source 退回「按 interval 的节奏」判定,
+    ///   错误本身由 [`Scheduler::tick`] 写进 `TickOutcome.error`(见 [`Scheduler::schedule_sources`]）。
+    pub fn due_indices(&self, now: i64) -> Result<Vec<usize>, EngineError> {
+        Ok(self
+            .schedule_sources(now)?
+            .into_iter()
+            .filter(|p| p.due)
+            .map(|p| p.index)
+            .collect())
+    }
+
+    /// 调度判定(内部):每个 source 一条计划。
+    ///
+    /// - cache mutex 被 poison → 整个 `Err`(调用方必须处理)。
+    /// - cache **读**错误(某个 source)→ 该 source 退回 `last_run` + interval 节奏,
+    ///   **不**当成「没有缓存」—— 那会让每个 source 每个 tick 全量重载(刷新风暴),
+    ///   而且错误对调用方完全不可见。
+    fn schedule_sources(&self, now: i64) -> Result<Vec<SourcePlan>, EngineError> {
+        // 一次加锁读完所有 source:既省掉反复 lock/unlock,也让「锁被 poison」只判一次。
+        let guard = self
+            .cache
+            .lock()
+            .map_err(|poisoned| EngineError::other(format!("cache mutex poisoned: {poisoned}")))?;
+        let mut plans = Vec::with_capacity(self.entries.len());
         for (i, e) in self.entries.iter().enumerate() {
+            let interval = e.source.interval();
             // 0. 退避判断(最优先):失败后未到 next_retry_at → 跳过,防雪崩
             if let Some(retry_at) = e.next_retry_at {
                 if now < retry_at {
+                    plans.push(SourcePlan {
+                        index: i,
+                        due: false,
+                        cache_error: None,
+                    });
                     continue;
                 }
             }
-            let cached = self
-                .cache
-                .lock()
-                .expect("cache mutex poisoned")
-                .get(e.source.id())
-                .ok()
-                .flatten();
-            // 1. 缓存判断(优先):过期 / 缺失 → 必跑
-            // 2. last_run 判断(冗余保护):即使 cache 缺失但 last_run 存在 → 按 interval 算
-            let cache_due = should_refresh(cached.as_ref(), e.source.interval(), now);
+            // last_run 判断(冗余保护):即使 cache 缺失 / 读失败,距上次 run 超过 interval 也该刷新。
             let lr_due = e
                 .last_run
-                .map(|t| (now - t) >= e.source.interval().as_secs() as i64)
+                .map(|t| (now - t) >= interval.as_secs() as i64)
                 .unwrap_or(true);
-            if cache_due || lr_due {
-                due.push(i);
-            }
+            let plan = match guard.get(e.source.id(), interval) {
+                Ok(Some(entry)) => {
+                    // 1. 缓存判断(优先):过期 / 缺失 → 必跑
+                    let cache_due = should_refresh(Some(&entry), interval, now);
+                    SourcePlan {
+                        index: i,
+                        due: cache_due || lr_due,
+                        cache_error: None,
+                    }
+                }
+                Ok(None) => SourcePlan {
+                    index: i,
+                    due: true,
+                    cache_error: None,
+                },
+                Err(err) => {
+                    // 「读失败」≠「没有缓存」:当成没有缓存会让 should_refresh 恒为 true
+                    // → 每个 source 每个 tick 全量重载。退回 interval 节奏(最多一个
+                    // interval 重载一次),并把错误带上去交给 tick 上报。
+                    tracing::error!(
+                        source_id = e.source.id(),
+                        error = %err,
+                        "cache 读取失败"
+                    );
+                    SourcePlan {
+                        index: i,
+                        due: lr_due,
+                        cache_error: Some(format!("cache 读取失败: {err}")),
+                    }
+                }
+            };
+            plans.push(plan);
         }
-        due
+        Ok(plans)
     }
 
     /// 执行一次 tick:对所有 due source 调 load() + 写 cache。
+    ///
+    /// 错误语义:
+    /// - cache mutex 被 poison → 本轮**不 load、不写**,每个 source 返一条带 error 的
+    ///   outcome(`skipped = true`)。**不 panic**。
+    /// - cache 读/写失败 → 写进对应 source 的 `TickOutcome.error`(不静默)。
     #[tracing::instrument(skip_all, fields(data_root = %data_root.display(), now))]
     pub fn tick(&mut self, data_root: &Path, now: i64) -> Vec<TickOutcome> {
         let started = std::time::Instant::now();
-        let due = self.due_indices(now);
-        let mut out = Vec::with_capacity(due.len());
-        for i in due {
-            let e = &mut self.entries[i];
+        let plans = match self.schedule_sources(now) {
+            Ok(plans) => plans,
+            Err(err) => {
+                // cache 不可用:本轮不 load、不写,把错误报给调用方而不是 panic。
+                tracing::error!(error = %err, "cache 不可用 —— 本轮 tick 放弃");
+                return self
+                    .entries
+                    .iter()
+                    .map(|e| TickOutcome {
+                        source_id: e.source.id().to_string(),
+                        interval: e.source.interval(),
+                        status: CacheStatus::Expired,
+                        banks: 0,
+                        questions: 0,
+                        skipped: true,
+                        error: Some(err.to_string()),
+                    })
+                    .collect();
+            }
+        };
+        let mut out = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let e = &mut self.entries[plan.index];
             let interval = e.source.interval();
             let ttl_secs = interval.as_secs();
             let source_id = e.source.id();
+
+            if !plan.due {
+                // 本轮不刷新:但 cache 读失败必须可见(不能静默)。
+                if let Some(msg) = plan.cache_error {
+                    out.push(TickOutcome {
+                        source_id: source_id.to_string(),
+                        interval,
+                        status: CacheStatus::Expired,
+                        banks: 0,
+                        questions: 0,
+                        skipped: true,
+                        error: Some(msg),
+                    });
+                }
+                continue;
+            }
 
             // 先调 load(失败也要记 status)
             let load_result = e.source.load(data_root);
@@ -190,12 +291,15 @@ impl Scheduler {
                         questions,
                         notes,
                     };
-                    // upsert 失败不中断(本地 cache 写失败应容忍)
-                    let _ = self
-                        .cache
-                        .lock()
-                        .expect("cache mutex poisoned")
-                        .upsert(&entry);
+                    // cache 写失败不中断 load(本地 cache 写失败应容忍),但**必须上报**:
+                    // 静默丢弃 → cache 永远不更新 → 下个 tick 全量重载,且无人知晓。
+                    let mut errors: Vec<String> = Vec::new();
+                    if let Some(msg) = plan.cache_error {
+                        errors.push(msg);
+                    }
+                    if let Err(msg) = write_cache(&self.cache, &entry) {
+                        errors.push(msg);
+                    }
                     e.last_run = Some(now);
                     // 成功 → 清除退避,下个 tick 重新按 interval 调度
                     e.attempts = 0;
@@ -207,7 +311,7 @@ impl Scheduler {
                         banks,
                         questions,
                         skipped: false,
-                        error: None,
+                        error: (!errors.is_empty()).then(|| errors.join("; ")),
                     });
                 }
                 Err(err) => {
@@ -222,11 +326,13 @@ impl Scheduler {
                         questions: 0,
                         notes,
                     };
-                    let _ = self
-                        .cache
-                        .lock()
-                        .expect("cache mutex poisoned")
-                        .upsert(&entry);
+                    let mut errors: Vec<String> = vec![err.to_string()];
+                    if let Some(msg) = plan.cache_error {
+                        errors.push(msg);
+                    }
+                    if let Err(msg) = write_cache(&self.cache, &entry) {
+                        errors.push(msg);
+                    }
                     e.last_run = Some(now);
                     // 失败 → 累加 attempts + 推 next_retry_at;后续 tick 在 due_indices 跳过
                     e.attempts = e.attempts.saturating_add(1);
@@ -238,7 +344,7 @@ impl Scheduler {
                         banks: 0,
                         questions: 0,
                         skipped: false,
-                        error: Some(err.to_string()),
+                        error: Some(errors.join("; ")),
                     });
                 }
             }
@@ -278,6 +384,23 @@ impl Scheduler {
         }
         all
     }
+}
+
+/// 写 cache。失败**必须**上报 —— 静默丢弃会让 cache 永远不更新,
+/// 下个 tick 又会全量重载,而且没人知道为什么。
+///
+/// 自由函数(不是 `&self` 方法):`tick` 里同时持有 `&mut self.entries[i]` 与
+/// `&self.cache` —— 方法形式会额外借整个 `self`,借用检查器不认 disjoint field。
+fn write_cache(cache: &Mutex<CacheStore>, entry: &CacheEntry) -> Result<(), String> {
+    let guard = cache.lock().map_err(|poisoned| {
+        let msg = format!("cache mutex poisoned: {poisoned}");
+        tracing::error!(source_id = %entry.source_id, error = %msg, "cache 写入失败");
+        msg
+    })?;
+    guard.upsert(entry).map_err(|e| {
+        tracing::error!(source_id = %entry.source_id, error = %e, "cache 写入失败");
+        format!("cache 写入失败: {e}")
+    })
 }
 
 fn summarize(results: &[LoadResult]) -> (usize, usize) {
@@ -358,7 +481,7 @@ mod tests {
         let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
         s.register(counting_source("a", Interval::Test, counter));
         s.register(counting_source("b", Interval::Slow, counter));
-        assert_eq!(s.due_indices(now_secs()).len(), 2);
+        assert_eq!(s.due_indices(now_secs()).unwrap().len(), 2);
     }
 
     #[test]
@@ -380,7 +503,7 @@ mod tests {
         let cached = store
             .lock()
             .expect("cache mutex poisoned")
-            .get("json_banks")
+            .get("json_banks", Interval::Test)
             .unwrap()
             .unwrap();
         assert_eq!(cached.banks, 1);
@@ -399,7 +522,7 @@ mod tests {
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // 立刻再 due_indices → 应该为空(Fresh,last_run 也是刚才)
-        let due = s.due_indices(now_secs());
+        let due = s.due_indices(now_secs()).unwrap();
         assert!(due.is_empty(), "fresh source should not be due");
     }
 
@@ -424,7 +547,7 @@ mod tests {
                 notes: None,
             })
             .unwrap();
-        let due = s.due_indices(now_secs());
+        let due = s.due_indices(now_secs()).unwrap();
         assert_eq!(due.len(), 1, "expired cache should trigger refresh");
     }
 
@@ -459,7 +582,7 @@ mod tests {
         let cached = store
             .lock()
             .expect("cache mutex poisoned")
-            .get("fail")
+            .get("fail", Interval::Test)
             .unwrap()
             .unwrap();
         assert_eq!(cached.status, CacheStatus::Expired);
@@ -697,7 +820,6 @@ mod tests {
     /// 本测试:先在持锁期间故意 panic 一次把 mutex 毒化(放在独立线程里,
     /// 免得那次 panic 打断本测试),再断言 `Scheduler::due_indices` 不得 panic。
     #[test]
-    #[ignore = "R-016 P2-7 item 3: scheduler.rs:132/197/228 `.expect(\"cache mutex poisoned\")` → 一次 panic 后每个 tick 都 panic;见 docs/reports/R-021-engine-known-defects-pinned.md"]
     fn poisoned_cache_mutex_must_not_panic_the_scheduler() {
         let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
 
@@ -746,7 +868,6 @@ mod tests {
     /// 本测试:tick 一次成功(写入 Fresh 缓存)→ 破坏 cache schema(让 `get` 返回 Err)
     /// → 再 tick 一次,断言这次 tick 必须把读错误报出来。
     #[test]
-    #[ignore = "R-016 P2-7 item 4: scheduler.rs:134 `.get(..).ok().flatten()` 吞掉 DB 读错误 → should_refresh 恒 true → 每个 tick 都重载;见 docs/reports/R-021-engine-known-defects-pinned.md"]
     fn cache_read_error_is_surfaced_instead_of_being_swallowed() {
         let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
         let mut s = Scheduler::new(store.clone());
@@ -772,6 +893,68 @@ mod tests {
             "cache DB 读失败必须被上报(TickOutcome.error),不能被 `.ok().flatten()` 静默吞掉。\
              现状:错误消失 → cached=None → should_refresh 恒为 true → \
              每个 source 每个 tick 都重载,而且调用方完全看不到失败"
+        );
+    }
+
+    /// cache **写**错误不得被静默丢弃(修复前:`let _ = ...upsert(&entry)`)。
+    ///
+    /// upsert 失败(磁盘满 / DB 锁 / schema 变更)被 `let _ =` 丢掉 → cache 永远不更新
+    /// → 下个 tick 又全量重载,而且调用方完全看不到失败。
+    ///
+    /// 本测试:破坏 cache schema(读和写都失败)→ tick → 断言 outcome 里必须出现「写失败」。
+    #[test]
+    fn cache_write_error_is_surfaced_instead_of_being_discarded() {
+        let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
+        let mut s = Scheduler::new(store.clone());
+        let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        s.register(counting_source("write_broken", Interval::Test, counter));
+
+        // schema 被删 → upsert 也会失败
+        store.lock().unwrap().break_schema_for_test();
+
+        let outcomes = s.tick(&dummy_root(), now_secs());
+        let err_text = outcomes
+            .iter()
+            .filter_map(|o| o.error.as_deref())
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(
+            err_text.contains("cache 写入失败"),
+            "cache 写失败必须上报到 TickOutcome.error,不能被 `let _ = ...upsert()` 静默丢弃。\
+             实际 error = {err_text:?}"
+        );
+    }
+
+    /// cache 读失败 ≠ 「没有缓存」:不得退化成每个 tick 全量重载。
+    ///
+    /// 修复前:`.get(..).ok().flatten()` 把读失败变成「没有缓存」→ should_refresh 恒 true
+    /// → 每个 source 每个 tick 都重载(刷新风暴)。
+    /// 修复后:读失败时退回「按 interval 的节奏」判定 —— 一个 interval 内最多重载一次,
+    /// 错误照样上报(见 `cache_read_error_is_surfaced_instead_of_being_swallowed`)。
+    #[test]
+    fn cache_read_error_does_not_cause_a_full_reload_storm() {
+        let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
+        let mut s = Scheduler::new(store.clone());
+        let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        s.register(counting_source("db_broken", Interval::Slow, counter));
+
+        let t0 = now_secs();
+        s.tick(&dummy_root(), t0);
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "第一次 tick 必须真的 load 过一次"
+        );
+
+        store.lock().unwrap().break_schema_for_test();
+
+        // tick #2 / #3:interval = Slow(3600s),刚跑过 → 不该再 load
+        s.tick(&dummy_root(), t0 + 1);
+        s.tick(&dummy_root(), t0 + 2);
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "cache 读失败不得退化成「没有缓存」→ 每个 tick 全量重载"
         );
     }
 }

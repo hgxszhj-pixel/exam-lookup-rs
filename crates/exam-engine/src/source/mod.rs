@@ -152,12 +152,22 @@ pub fn find_source(id: &str) -> Option<&'static dyn Source> {
 /// 当前 21 banks 总量 16 MB,64 MiB 留 4× 余量,正常题库不会触顶。
 pub const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 读 JSON 文件 + 提前 size check + 包装 IO 错误。
+/// 读 JSON 文件 + size check + 包装 IO 错误。
 ///
-/// 先 `fs::metadata().len()` 拒绝超 cap,避免 `fs::read` 一次性分配过大 buffer。
-/// 写文件 / 已存在但 < cap 的常规路径走 `fs::read`,不重复 stat。
+/// **同一个文件描述符**上完成「查大小」与「读内容」:文件只 `open` 一次,
+/// size check 走这个 fd 的 metadata,读也走这个 fd。
+///
+/// 修复前的 TOCTOU:`fs::metadata(path)` 与 `fs::read(path)` 是**两次独立打开** ——
+/// 文件在两次调用之间变大就能绕过 cap(实测:cap 2 MiB 时返回了 3.99 MiB),
+/// 而且读到的内容与检查过的不是同一个文件。
+///
+/// 读完之后再查一次**实际读到的字节数**:文件可能在 metadata 之后继续变大
+/// (另一个进程追加 / ftruncate),这一道是最后一道防线。
+///
+/// 常规路径(文件 < cap)只多一次 `fstat`,不再额外 `stat` 路径。
 pub fn load_json_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, EngineError> {
-    let meta = std::fs::metadata(path).map_err(|e| EngineError::io(path, e))?;
+    let mut file = std::fs::File::open(path).map_err(|e| EngineError::io(path, e))?;
+    let meta = file.metadata().map_err(|e| EngineError::io(path, e))?;
     if meta.len() > max_bytes {
         return Err(EngineError::schema(
             path,
@@ -168,7 +178,20 @@ pub fn load_json_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, EngineE
             ),
         ));
     }
-    std::fs::read(path).map_err(|e| EngineError::io(path, e))
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    std::io::Read::read_to_end(&mut file, &mut buf).map_err(|e| EngineError::io(path, e))?;
+    // 文件可能在 metadata 之后变大 → 按**实际读到的字节数**再判一次 cap。
+    if buf.len() as u64 > max_bytes {
+        return Err(EngineError::schema(
+            path,
+            format!(
+                "JSON 文件过大: 实际读取 {} 字节,上限 {} 字节(MAX_JSON_BYTES)",
+                buf.len(),
+                max_bytes
+            ),
+        ));
+    }
+    Ok(buf)
 }
 
 /// canonicalize 一个用户提供的路径,失败包装成 `EngineError::io`。
@@ -282,6 +305,64 @@ mod tests {
         std::fs::write(&p, b"12345678").expect("write 8 bytes");
         let bytes = load_json_bounded(&p, 8).expect("read at cap");
         assert_eq!(bytes.len(), 8);
+    }
+
+    /// L7:size cap 与 read 必须针对**同一个文件描述符**。
+    ///
+    /// 缺陷(修复前):`load_json_bounded` 先 `fs::metadata(path)` 再 `fs::read(path)` ——
+    /// 两次**独立**打开。文件在两次调用之间变大就能绕过 cap(而且读到的内容与
+    /// 检查过的根本不是同一个文件)。
+    ///
+    /// 契约:**返回的字节数永远不超过 cap** —— 合法结果只有两种:报错(超限被拒),
+    /// 或者返回 ≤ cap 的内容。
+    ///
+    /// 本测试:后台线程持续往文件里追加字节(制造「stat 之后文件变大」的窗口),
+    /// 主线程反复调用 `load_json_bounded`。修复前 `metadata` 看到旧长度(≤ cap)、
+    /// `read` 读到新内容 → 返回 > cap 的字节 → 断言炸。
+    #[test]
+    fn load_json_bounded_never_returns_more_bytes_than_the_cap_while_file_grows() {
+        use std::io::Write;
+        const CAP: u64 = 2 * 1024 * 1024; // 2 MiB
+        const SEED: usize = 1024 * 1024; // 1 MiB(低于 cap)
+        const CHUNK: usize = 64 * 1024;
+        const MAX_CHUNKS: usize = 64; // 追加上限:文件最多涨到 ~5 MiB
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        for round in 0..4 {
+            let p = dir.path().join(format!("growing-{round}.json"));
+            std::fs::write(&p, vec![b'x'; SEED]).expect("write seed");
+
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop2 = stop.clone();
+            let path2 = p.clone();
+            let writer = std::thread::spawn(move || {
+                let mut f = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path2)
+                    .expect("open append");
+                let chunk = vec![b'y'; CHUNK];
+                for _ in 0..MAX_CHUNKS {
+                    if stop2.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = f.write_all(&chunk);
+                }
+            });
+
+            for _ in 0..20 {
+                if let Ok(bytes) = load_json_bounded(&p, CAP) {
+                    assert!(
+                        bytes.len() as u64 <= CAP,
+                        "round {round}: load_json_bounded 返回 {} 字节 > cap {CAP} —— \
+                         size check 与 read 不是同一个文件描述符(TOCTOU)",
+                        bytes.len()
+                    );
+                }
+            }
+
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            writer.join().expect("writer thread");
+        }
     }
 
     /// Step 1.4: 相对路径 canonicalize 成绝对路径

@@ -224,8 +224,15 @@ pub struct CardItem {
     pub id: String,
     pub title: String,
     pub body: String,
+    /// 分类标签(章节 / 书名)—— **只装分类信息**。
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 语料库定义句 / 来源说明(crawl JSON 的 `_src`)。
+    ///
+    /// **不进 `tags`**:`tags` 是分类命名空间,把归属说明塞进去会污染
+    /// tag 展示与卡片检索(见 `source/crawl_cards.rs`)。
+    #[serde(default)]
+    pub source_note: Option<String>,
 }
 
 #[cfg(test)]
