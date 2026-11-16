@@ -429,7 +429,7 @@ watcher 在编辑器写一半时触发重建即命中。
 |---|---|---|
 | 1. 每个 ticket 的验收标准**实跑过**,输出贴进对应 `docs/reports/R-0NN-*.md` | ✅(已完成的 ticket)/ ❌(T7 T9 T11 未动工) | R-017 / R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
 | 2. **至少 3 条「能让它红」的门禁用例被实跑证明 rc≠0** | ✅ | 见下表 |
-| 3. `cargo test --locked --workspace` 全绿且测试数 > 173 | ✅ | **244 个 `#[test]`**(实跑 242 passed + 2 ignored;engine 174 / app 60 / cli 10) |
+| 3. `cargo test --locked --workspace` 全绿且测试数 > 173 | ✅ | **246 个 `#[test]`**(实跑 244 passed + 2 ignored;engine 176 / app 60 / cli 10) |
 | 4. 新发现的缺陷全部落成 `docs/reports/` 条目(含复现步骤 + `file:line`) | ✅ | R-022 / R-023 / R-024 / R-025 / R-026 / R-027 / R-028 |
 | 5. 集成分支上跑一次 `code-review`,处理完 CRITICAL/HIGH | ✅ | 两轴评审(Standards / Spec)结论见该轮汇报 |
 | 6. 缺陷清单按风险排好序,可直接进入下一轮修复排期 | ✅ | §8「未完成项」+ 本文件 §7 的 T12..T19 |

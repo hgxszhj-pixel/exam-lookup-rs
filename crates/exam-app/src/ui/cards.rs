@@ -127,6 +127,10 @@ pub fn CardsPage() -> Element {
                     }
                     p { style: "margin:6px 0; font-weight:600;", "{h.title}" }
                     p { style: "margin:6px 0;", "{h.body}" }
+                    if let Some(note) = h.source_note.as_ref() {
+                        p { style: "margin:6px 0; color:var(--muted); font-size:12px;",
+                            "来源:{note}" }
+                    }
                     p { style: "margin:0; color:var(--muted); font-size:12px;", "id: {h.id}" }
                 }
             }

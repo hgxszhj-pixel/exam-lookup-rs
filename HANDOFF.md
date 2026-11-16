@@ -11,7 +11,7 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **242 passed** (engine 172 + app 60 + cli 10;engine 另有 2 项 `#[ignore]` = T4a 钉住、尚未修的已知缺陷)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **242 通读全项目轮 +66(2026-11-16)** |
+| Tests | **244 passed** (engine 174 + app 60 + cli 10;engine 另有 2 项 `#[ignore]` = T4a 钉住、尚未修的已知缺陷)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **244 通读全项目轮 +68(2026-11-16)** |
 | Lint | cargo clippy --workspace --all-targets -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace exit 0 |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |

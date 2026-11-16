@@ -447,6 +447,12 @@ mod tests {
             vec!["第一章".to_string(), "示例书".to_string()],
             "tags 只装分类信息"
         );
+        // 挪出 tags 不等于扔掉 —— `_src` 得落到自己的字段上。
+        assert_eq!(
+            card.source_note.as_deref(),
+            Some("语料库"),
+            "`_src` 必须落到 `source_note`(它不是 tag,但也不能丢)"
+        );
     }
 
     /// 畸形卡片:有答案但**没有问句** → 跳过并留痕,不得产出空标题的卡片。

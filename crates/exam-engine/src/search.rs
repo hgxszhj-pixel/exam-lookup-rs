@@ -36,6 +36,12 @@ pub struct CardHit {
     pub src: String,
     pub title: String,
     pub body: String,
+    /// 来源说明(crawl JSON 的 `_src`)。
+    ///
+    /// 之前 `_src` 被混进 `tags`(分类命名空间),T15 把它挪到了
+    /// `CardItem.source_note`;若不落库,归属信息就整个丢了 ——
+    /// 这一列把链子接完整:source → CardItem → card 表 → CardHit → UI。
+    pub source_note: Option<String>,
     pub score: f64,
     pub match_kind: MatchKind,
 }
@@ -245,7 +251,7 @@ fn try_fts_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     // 同 `try_fts`:`card_fts.rowid == card.rowid` 是 1:1 映射,用 rowid join 不会扇出。
     let mut stmt = conn
         .prepare(
-            "SELECT card.id, card.src, card.title, card.body, bm25(card_fts) \
+            "SELECT card.id, card.src, card.title, card.body, card.source_note, bm25(card_fts) \
              FROM card_fts JOIN card ON card.rowid = card_fts.rowid \
              WHERE card_fts MATCH ? \
              ORDER BY bm25(card_fts) LIMIT ?",
@@ -273,7 +279,7 @@ fn try_like_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     let like_pat = format!("%{}%", escape_like(&needle));
     let mut stmt = conn
         .prepare(
-            "SELECT id, src, title, body, 0.0 FROM card \
+            "SELECT id, src, title, body, source_note, 0.0 FROM card \
              WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' \
              ORDER BY length(title) LIMIT ?",
         )
@@ -301,7 +307,8 @@ fn map_card_hit(
             src: row.get(1)?,
             title: row.get(2)?,
             body: row.get(3)?,
-            score: row.get(4)?,
+            source_note: row.get(4)?,
+            score: row.get(5)?,
             match_kind: kind,
         })
     }
@@ -639,8 +646,8 @@ mod tests {
             crawl.join("示例-问答.json"),
             r#"{
                 "questions": [
-                    {"num": 1, "q": "什么是网络安全", "a": "网络系统的防护", "_book": "安全书"},
-                    {"num": 2, "q": "防火墙作用", "a": "隔离内外网", "_book": "安全书"},
+                    {"num": 1, "q": "什么是网络安全", "a": "网络系统的防护", "_book": "安全书", "_src": "语料库定义句一"},
+                    {"num": 2, "q": "防火墙作用", "a": "隔离内外网", "_book": "安全书", "_src": "语料库定义句二"},
                     {"num": 3, "q": "密码学定义", "a": "研究加密解密", "_book": "密码书"}
                 ]
             }"#,
@@ -664,6 +671,27 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(hits[0].title.contains("网络安全"));
         assert_eq!(hits[0].match_kind, MatchKind::Fts);
+    }
+
+    /// `_src`(语料库定义句)必须**一路活到检索结果里**。
+    ///
+    /// 修复前:它被混进 `tags`;T15 把它挪到 `CardItem.source_note`,但
+    /// `card` 表**没有那一列** → 落盘时整个丢掉。归属信息从"污染分类"
+    /// 变成"干脆没有"。
+    #[test]
+    fn card_source_note_survives_the_round_trip() {
+        let conn = card_fixture();
+        let hits = search_cards(&conn, &SearchQuery::new("网络安全").with_limit(5)).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(
+            hits[0].source_note.as_deref(),
+            Some("语料库定义句一"),
+            "`_src` 必须落库并被读回来 —— 丢了就等于把归属信息扔了"
+        );
+        // 没有 `_src` 的卡片 → None(不是空串)
+        let hits = search_cards(&conn, &SearchQuery::new("密码学").with_limit(5)).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].source_note, None);
     }
 
     #[test]

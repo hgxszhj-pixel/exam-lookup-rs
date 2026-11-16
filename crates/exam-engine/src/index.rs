@@ -27,7 +27,7 @@ use crate::source::{all_sources, LoadIssue, LoadResult, Source};
 /// 迁移入口:`IndexBuilder::init_schema`。判定依据是**实际表结构**而不是版本号 ——
 /// Python 侧 `kb_db.py::ensure_schema` 踩过这个坑(「旧脚本会把 user_version 写成 2,
 /// 而 questions 表并不存在,纯按版本号就会漏建」)。
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// `q` 表 —— 主键 `(src, id)`。
 ///
@@ -97,6 +97,9 @@ CREATE TABLE IF NOT EXISTS card (
     body     TEXT,
     src      TEXT,
     tags     TEXT,
+    -- 来源说明(crawl JSON 的 `_src`)。**不进 tags**:tags 是分类命名空间。
+    -- **不进 card_fts**:它是归属元数据,不是检索内容。
+    source_note TEXT,
     PRIMARY KEY (src, id)
 )"#;
 
@@ -198,6 +201,11 @@ impl IndexBuilder {
             return Ok(true);
         }
         if table_exists(conn, "card")? && !pk_is(conn, "card", &["src", "id"])? {
+            return Ok(true);
+        }
+        // card 缺 `source_note` 列(schema 4 起)→ 也要迁,
+        // 否则旧库里那列永远补不上,`_src` 归属信息持续丢失。
+        if table_exists(conn, "card")? && !has_column(conn, "card", "source_note")? {
             return Ok(true);
         }
         // q_fts / card_fts:旧结构带 `id` 列,新结构只索引文本列
@@ -528,10 +536,11 @@ fn insert_load_result(
         let tags = card.tags.join(",");
         // 同 `q`:upsert 不带 RETURNING(见上面的性能说明),rowid 走主键索引查回。
         let card_insert = tx.execute(
-            "INSERT INTO card(id, title, body, src, tags) VALUES (?, ?, ?, ?, ?) \
+            "INSERT INTO card(id, title, body, src, tags, source_note) VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT(src, id) DO UPDATE SET \
-                title = excluded.title, body = excluded.body, tags = excluded.tags",
-            params![card.id, card.title, card.body, src, tags],
+                title = excluded.title, body = excluded.body, tags = excluded.tags, \
+                source_note = excluded.source_note",
+            params![card.id, card.title, card.body, src, tags, card.source_note],
         );
         if let Err(e) = card_insert {
             // 行级失败:计数 + 跳过该卡片,不中止整个 build(P0-1)
@@ -690,7 +699,12 @@ struct LegacyCardRow {
 
 /// 把旧 `card` 表(主键 `id`)迁到复合主键 `(src, id)`。
 fn migrate_card_table(tx: &Transaction<'_>) -> Result<()> {
-    if !table_exists(tx, "card")? || pk_is(tx, "card", &["src", "id"])? {
+    // 触发条件有两种:主键不对(**旧结构**),或主键对但缺 `source_note` 列(schema 3 → 4)。
+    // 后者以前会在这里直接 return —— 旧库的 source_note 列就永远补不上。
+    if !table_exists(tx, "card")? {
+        return Ok(());
+    }
+    if pk_is(tx, "card", &["src", "id"])? && has_column(tx, "card", "source_note")? {
         return Ok(());
     }
     let rows = match read_legacy_card_rows(tx) {
@@ -712,6 +726,7 @@ fn migrate_card_table(tx: &Transaction<'_>) -> Result<()> {
             body     TEXT,
             src      TEXT,
             tags     TEXT,
+            source_note TEXT,
             PRIMARY KEY (src, id)
         )",
     )
@@ -1550,6 +1565,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(meta_version, SCHEMA_VERSION.to_string());
+    }
+
+    /// schema 3 → 4:card 表主键**已经**是 `(src, id)`,但缺 `source_note` 列。
+    ///
+    /// 这一种以前会漏:`migrate_card_table` 看到主键对就直接 return,
+    /// 旧库的 `source_note` 列永远补不上 → `_src` 归属信息持续丢失。
+    #[test]
+    fn migration_adds_missing_source_note_column_to_a_correct_pk_card_table() {
+        let dir = small_tempdir();
+        let db_path = dir.path().join("v3.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE q (id TEXT NOT NULL, num INTEGER, type TEXT, question TEXT,
+                    nq TEXT, nqstem TEXT, answer TEXT, answerText TEXT, analysis TEXT,
+                    src TEXT, chapter TEXT, PRIMARY KEY (src, id));
+                 -- 主键已经是 (src, id),只是少了 source_note 列(schema 3 的形状)
+                 CREATE TABLE card (id TEXT NOT NULL, title TEXT, body TEXT, src TEXT,
+                    tags TEXT, PRIMARY KEY (src, id));
+                 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+                 INSERT INTO card VALUES('c1', '卡片标题', '卡片正文', 'bankA', 'tag');
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+
+        let b = IndexBuilder::open(&db_path).unwrap();
+        b.init_schema().expect("migration must succeed");
+        let conn = b.connection();
+
+        // 1. 列补上了
+        assert!(
+            has_column(conn, "card", "source_note").unwrap(),
+            "card 表必须补上 source_note 列"
+        );
+
+        // 2. 行没丢
+        let cards: i64 = conn
+            .query_row("SELECT COUNT(*) FROM card", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cards, 1, "迁移不应丢卡片");
+
+        // 3. 版本号跟上
+        let ver: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION as i64, "user_version 应升到当前版本");
     }
 
     /// 迁移判定不能只看 `user_version` —— 库里结构是旧的,即使版本号写着新也要迁。
