@@ -221,6 +221,9 @@ docs/platform-training-docs.md        — 平台培训文档清单(人读);.json
 `docs/reports/R-PERF.md` 里写的"Perf 预算超过即触发 CI failure"指向一个**根本不存在的 CI**。
 
 **分支**:`worktree-audit-fix-2026-11-04`(**PR #2,OPEN**)
+> **2026-11-16 补注**:这一轮的工作**已在集成分支 `blind-spot-hunt-2026-11-16` 里**
+> (它以本分支为基线)。**不要再去合 PR #2** —— 合集成分支一个就够。
+> 本节的数字是那一轮结束时的快照,现状见「当前状态」表。
 **结果**:153 → **173 tests**(engine 150 / app 23 / cli 0),clippy 0 error,fmt clean,真实数据 parity 0.00%。
 
 | 项 | 根因 → 修法 |
