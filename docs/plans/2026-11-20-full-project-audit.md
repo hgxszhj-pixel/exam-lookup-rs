@@ -63,6 +63,16 @@
 
 > 死代码分片同时确认:**没有任何依赖是死的** —— `inventory` / `divan` / `notify` / `notify-debouncer-mini` / `rusqlite(bundled)` / `dioxus-ssr` 全部在用。
 
+#### engine 分片(已审完:12 条,3×P1 复现)
+
+| Ticket | 内容 | 分流 | 状态 |
+|---|---|---|---|
+| **T23a** | engine 缺陷修复 A(不与他人抢文件):E-03 缓存写失败 → `due:true` 无视 `Interval`,每 tick 重载(P1,已复现)· E-04 `rebuild().banks`=5 vs `stats().banks`=3 · E-05 `last_rebuild_at` 写的是 `unix:<secs>` · E-06 `fetched_at=i64::MIN` 溢出(debug panic / release 永不刷新)· E-09 两份手搓 `tempdir` 与已有 `tempfile` dev-dep 重复 · E-10 `.bak` 过滤不可达 · E-11 死变量 | 有把握 | ⏳ 进行中 |
+| **T23b** | E-01 `try_stem_exact` 不带 bank 过滤 → `--bank a` 返回别的 bank 的题(P1,已复现)· E-02 `search_cards` 的 FTS/LIKE 无 `src` 过滤 → `with_bank` 对卡片是空操作(P1,已复现) | 有把握 | ⏸ 等 T11 落地(`search.rs` 冲突) |
+| **T22b** | engine 死代码(与 T23b 合并到同一批,同样等 `parse.rs`/`search.rs` 空闲):E-07/DC-05 `build_with_source` 是仅测试用的第二条建库路径,跳过 `init_schema`/迁移 → 旧库下每行 `ON CONFLICT` 失败 → **0 题且 `issues` 为空却返回 Ok**(静默丢数据,已复现)· E-08/DC-06 `parse_options`/`to_bank_options`/`norm_borrowed`(~90 行,仅测试调用)· DC-07 `Scheduler::len`→`is_empty` 死链 · DU-01 `is_cjk` 与 `search.rs` 那份逐字节相同 | 有把握 | ⏸ 等 T23b |
+
+> engine 分片明确**未发现**:SQL 注入(全部参数化)、路径穿越、引擎生产路径的 panic/unwrap、资源泄漏、FTS rowid 扇出。
+
 ### 2.3 阻塞关系
 
 ```
