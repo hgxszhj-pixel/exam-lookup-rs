@@ -16,7 +16,7 @@
 use rusqlite::{params, Connection};
 
 use crate::error::{EngineError, Result};
-use crate::parse::{fold_punct_to_space, norm, stem_of};
+use crate::parse::{fold_punct_to_space, is_cjk, norm, stem_of};
 
 /// 搜索结果单条。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -428,14 +428,6 @@ fn flush_run(parts: &mut Vec<String>, buf: &str, kind: char) {
     }
 }
 
-fn is_cjk(ch: char) -> bool {
-    matches!(ch,
-        '\u{4E00}'..='\u{9FFF}' |     // CJK Unified
-        '\u{3400}'..='\u{4DBF}' |     // CJK Ext A
-        '\u{F900}'..='\u{FAFF}'       // CJK Compat
-    )
-}
-
 /// 转义 LIKE 模式里的通配符。
 ///
 /// **必须配合 SQL 里的 `ESCAPE '\'` 子句** —— SQLite 默认把 `\` 当普通字面量,
@@ -453,12 +445,39 @@ fn escape_like(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::json_banks::JsonBanksSource;
 
-    fn fixture() -> Connection {
+    /// 测试夹具 —— 走**生产构建路径**(`IndexBuilder::rebuild`:
+    /// `init_schema` + 迁移 + truncate + populate)。
+    ///
+    /// 以前这里走的是 `build_with_source` —— 一条**只给测试用**的第二建索引路径,
+    /// 它跳过 `init_schema`/迁移,在旧库上会静默产出 0 题索引(E-07)。
+    /// 现在建索引只有一条路径,夹具与生产走同一条。
+    ///
+    /// `Deref` 到 `Connection`,让所有 `search(&conn, &q)` 调用点不用改。
+    struct Fixture(crate::index::IndexBuilder);
+
+    impl std::ops::Deref for Fixture {
+        type Target = Connection;
+        fn deref(&self) -> &Connection {
+            self.0.connection()
+        }
+    }
+
+    /// 用 `data_root` 建好索引并返回夹具。
+    ///
+    /// `banks/` 与 `crawl/` **两个子目录都要建**:`rebuild` 走全部已注册 source,
+    /// 缺哪个目录,那个 source 就整体失败(记 1 个 error)—— 与夹具本意无关。
+    fn build_fixture(data_root: &std::path::Path) -> Fixture {
+        let mut b = crate::index::IndexBuilder::open_in_memory().unwrap();
+        b.rebuild(data_root).unwrap();
+        Fixture(b)
+    }
+
+    fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         std::fs::write(
             banks.join("a.json"),
             r#"{
@@ -471,9 +490,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     #[test]
@@ -529,10 +546,11 @@ mod tests {
     ///
     /// 两道题**题干不同**是刻意的:这样「过滤后不该看到另一道题」是**确定的**
     /// 断言(不依赖 `LIMIT 1` 撞上哪一行),测试才真的咬得住契约。
-    fn two_banks_distinct_stems_fixture() -> Connection {
+    fn two_banks_distinct_stems_fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         for (bank, qid, question) in [
             ("a.json", "a-only", "网络安全部署策略"),
             ("b.json", "b-only", "锅炉燃烧效率计算"),
@@ -550,9 +568,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     /// E-01 回归:`stem_exact` 必须尊重 bank 过滤。
@@ -597,10 +613,11 @@ mod tests {
     }
 
     /// 两个 bank 用同一批 question id(真实数据:1768 题里 129 个 id 跨 bank 重复)。
-    fn cross_bank_fixture() -> Connection {
+    fn cross_bank_fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         for (bank, title) in [("a.json", "A"), ("b.json", "B")] {
             std::fs::write(
                 banks.join(bank),
@@ -616,9 +633,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     /// P1-1 回归:FTS 命中不得重复返回同一条问题。
@@ -712,10 +727,11 @@ mod tests {
     }
 
     /// 含 `%` 字面量的题干 + 一道干扰题。
-    fn percent_fixture() -> Connection {
+    fn percent_fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         std::fs::write(
             banks.join("pct.json"),
             r#"{
@@ -727,17 +743,17 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     // ================ Phase G: search_cards() ================
 
-    fn card_fixture() -> Connection {
+    fn card_fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
+        // banks/ 也要建:rebuild 走全部已注册 source(见 `build_fixture`)。
+        std::fs::create_dir_all(dir.path().join("banks")).unwrap();
         std::fs::write(
             crawl.join("示例-问答.json"),
             r#"{
@@ -749,24 +765,19 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(
-            &mut conn,
-            &crate::source::crawl_cards::CrawlCardsSource,
-            dir.path(),
-        )
-        .unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     /// 两个 crawl 文件,各含一张**同名**卡片。
     ///
     /// 卡片检索的 bank 过滤(`with_bank`)必须生效 —— 卡片没有题干精确命中,
     /// 所以过滤只可能在 FTS / LIKE 两条路径上生效。
-    fn two_card_sources_fixture() -> Connection {
+    fn two_card_sources_fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
+        // banks/ 也要建:rebuild 走全部已注册 source(见 `build_fixture`)。
+        std::fs::create_dir_all(dir.path().join("banks")).unwrap();
         for name in ["甲-问答.json", "乙-问答.json"] {
             std::fs::write(
                 crawl.join(name),
@@ -778,14 +789,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::index::build_with_source(
-            &mut conn,
-            &crate::source::crawl_cards::CrawlCardsSource,
-            dir.path(),
-        )
-        .unwrap();
-        conn
+        build_fixture(dir.path())
     }
 
     /// E-02 回归:卡片检索必须尊重 bank 过滤。

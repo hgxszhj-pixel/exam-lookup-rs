@@ -20,7 +20,8 @@
 //! 跳过文件:
 //! - `selftest`:测试 fixture,非 selection
 //! - `answers_*.json`:答案文件 schema 不同(顶层是 `{<bank>: []}`),交给后续 source 处理
-//! - `<name>.json.bak`:备份文件
+//! - `<name>.json.bak`:备份文件(扩展名不是 `json`,被扩展名过滤挡掉)
+//! - `<name>.bak.json`:备份文件(扩展名**是** `json`,由 `BACKUP_SUFFIX` 规则挡掉)
 //!
 //! 已知 quirk:若原 `id` 缺失,用 `<bank>-idx` 合成,保证 SQLite 主键不空。
 
@@ -144,6 +145,7 @@ impl Source for JsonBanksSource {
             };
 
             // 只处理 .json 后缀
+            //(`<name>.json.bak` 这类备份文件在这里就被挡掉了 —— 扩展名是 `bak`)
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
@@ -154,7 +156,10 @@ impl Source for JsonBanksSource {
                 .unwrap_or("")
                 .to_string();
 
-            // 跳过答案文件、selftest、备份
+            // 跳过答案文件、selftest、备份。
+            //
+            // `stem.ends_with(BACKUP_SUFFIX)` 挡的是 `<name>.bak.json`
+            // (扩展名过滤挡不住的那种:它的 `file_stem()` = `<name>.bak`)。
             if stem.starts_with(Self::ANSWER_PREFIX)
                 || stem == Self::SELFTEST_NAME
                 || stem.ends_with(Self::BACKUP_SUFFIX)
@@ -256,8 +261,11 @@ mod tests {
     use super::*;
 
     /// 用临时目录 + fixture JSON 模拟 exam-lookup 的 banks/ 目录。
-    fn make_fixture_dir() -> tempdir::TempDir {
-        let dir = tempdir::TempDir::new("exam-engine-json-banks").unwrap();
+    fn make_fixture_dir() -> tempfile::TempDir {
+        let dir = tempfile::Builder::new()
+            .prefix("exam-engine-json-banks")
+            .tempdir()
+            .unwrap();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
 
@@ -478,6 +486,41 @@ mod tests {
         assert_eq!(scalar.questions[1].answer_text, vec!["对"]);
     }
 
+    /// E-10:`.bak` 备份文件必须被跳过 —— **两种后缀形态都要挡住**:
+    ///
+    /// - `<name>.json.bak` —— 扩展名是 `bak`,在「只处理 `.json`」那一步就被挡掉;
+    /// - `<name>.bak.json` —— 扩展名**就是** `json`,扩展名过滤挡不住,
+    ///   靠的是 `stem.ends_with(BACKUP_SUFFIX)` 那条规则
+    ///   (`file_stem()` = `<name>.bak`)。
+    ///
+    /// 第二种形态证明这条规则**可达**(审计结论「这条 `.bak` 判断永远不成立」不成立):
+    /// 删掉它,`<name>.bak.json` 就会被当成正常题库载入。
+    #[test]
+    fn load_skips_backup_files_in_both_suffix_orders() {
+        let tmp = make_fixture_dir();
+        let banks = tmp.path().join("banks");
+        // 形态一:`<name>.json.bak` —— 扩展名过滤挡掉(fixture 里已有,这里再写一次更明确)
+        std::fs::write(
+            banks.join("sample-bank.json.bak"),
+            r#"{"meta":{"title":"backup"},"questions":[]}"#,
+        )
+        .unwrap();
+        // 形态二:`<name>.bak.json` —— 扩展名是 json,只能靠 stem 规则挡掉
+        std::fs::write(
+            banks.join("other.bak.json"),
+            r#"{"meta":{"title":"backup"},"questions":[]}"#,
+        )
+        .unwrap();
+
+        let results = JsonBanksSource.load(tmp.path()).unwrap().results;
+        let names: Vec<&str> = results.iter().map(|r| r.bank_id.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["sample-bank"],
+            "两种 `.bak` 形态都必须被跳过(实际载入:{names:?})"
+        );
+    }
+
     #[test]
     fn source_is_registered_in_global_registry() {
         let all = crate::source::all_sources();
@@ -487,31 +530,5 @@ mod tests {
         );
         let found = crate::source::find_source(JsonBanksSource::ID).unwrap();
         assert_eq!(found.display_name(), "本地 JSON 题库");
-    }
-
-    // 把 tempdir 当成本地依赖:用 std 自带的临时目录替代以避免引入 dev-dep
-    mod tempdir {
-        use std::path::PathBuf;
-        pub struct TempDir(PathBuf);
-        impl TempDir {
-            pub fn new(prefix: &str) -> std::io::Result<Self> {
-                let pid = std::process::id();
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos();
-                let path = std::env::temp_dir().join(format!("{}-{}-{}", prefix, pid, nanos));
-                std::fs::create_dir_all(&path)?;
-                Ok(Self(path))
-            }
-            pub fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
     }
 }

@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OpenFlags, Transaction};
 
 use crate::error::{EngineError, Result};
 use crate::parse::{cjk_expand, join_answer_text, norm, stem_of};
-use crate::source::{all_sources, LoadIssue, LoadResult, Source};
+use crate::source::{all_sources, LoadIssue, LoadResult};
 
 /// 当前 schema 版本。
 ///
@@ -304,6 +304,15 @@ impl IndexBuilder {
         Ok(stats)
     }
 
+    /// 读当前索引的统计摘要。
+    ///
+    /// **口径与 [`IndexBuilder::rebuild`] 返回的 [`BuildStats`] 完全一致**:
+    /// `banks` = 索引里出现的不同来源数(见 [`count_index_sources`]),
+    /// `questions` / `cards` = DB 里的实际行数。
+    ///
+    /// 注意 `rebuild()` 返回的 `questions` 是**输入计数**(处理了多少题),
+    /// 与这里的**行数**可能不同(同 id 重复会被 upsert 合并);
+    /// `banks` 则两边都是 DB 口径,永远一致。
     pub fn stats(&self) -> Result<BuildStats> {
         let mut s = BuildStats::default();
         let q_count: i64 = self
@@ -316,11 +325,7 @@ impl IndexBuilder {
             .query_row("SELECT COUNT(*) FROM card", [], |r| r.get(0))
             .map_err(|e| EngineError::other(format!("count card: {e}")))?;
         s.cards = card_count as usize;
-        let bank_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(DISTINCT src) FROM q", [], |r| r.get(0))
-            .map_err(|e| EngineError::other(format!("distinct src: {e}")))?;
-        s.banks = bank_count as usize;
+        s.banks = count_index_sources(&self.conn)?;
         Ok(s)
     }
 
@@ -331,6 +336,29 @@ impl IndexBuilder {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// 索引里出现的**不同来源**数量(题库 + 问答材料)。
+///
+/// `q` 与 `card` 两张表的 `src` 取并集 —— 问答材料 source 只产卡片、不产题,
+/// 只数 `q` 会把它们整个漏掉(审计 E-04:3 个题库 + 2 个问答文件,
+/// 只数 `q` 得 3,实际索引里有 5 个来源)。
+///
+/// `rebuild()` / `populate()` 与 [`IndexBuilder::stats`] 用的是**同一个查询**,
+/// 所以两处报出的 `banks` 永远是同一个数字。
+fn count_index_sources(conn: &Connection) -> Result<usize> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (
+                 SELECT src FROM q
+                 UNION
+                 SELECT src FROM card WHERE src IS NOT NULL
+             )",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| EngineError::other(format!("count index sources: {e}")))?;
+    Ok(n as usize)
 }
 
 /// 清空四张索引表 —— **复用调用方的事务**(不自行 commit)。
@@ -366,6 +394,9 @@ fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> 
     }
     let mut source_errors: Vec<EngineError> = Vec::new();
     let mut file_error_count: usize = 0;
+    // 本次**加载成功**的来源数 —— 只用于「一个都没进来」的失败判定。
+    // (对外报的 `stats.banks` 是 DB 口径,见下面 `count_index_sources`。)
+    let mut loaded_banks = 0usize;
     for source in sources {
         match source.load(data_root) {
             Ok(outcome) => {
@@ -381,7 +412,7 @@ fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> 
                     stats.issues.push(issue);
                 }
                 for r in outcome.results {
-                    stats.banks += 1;
+                    loaded_banks += 1;
                     insert_load_result(
                         tx,
                         &r,
@@ -413,7 +444,7 @@ fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> 
     }
     // 一个 bank 都没进来 **且** 有错误 → 整体失败(不能静默产出 0 题索引)。
     // 失败原因优先级:文件级失败(用户看得见的现象)> source 级 schema 错误。
-    if stats.banks == 0 && stats.errors > 0 {
+    if loaded_banks == 0 && stats.errors > 0 {
         if file_error_count > 0 {
             return Err(EngineError::other(format!(
                 "0 个 bank 入库,{file_error_count} 个文件加载失败(首个:{})",
@@ -429,12 +460,26 @@ fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> 
             return Err(first);
         }
     }
+    // `banks` 口径:索引里出现的不同来源数(`q.src` ∪ `card.src`)。
+    //
+    // 与 [`IndexBuilder::stats`] 用**同一个查询** —— 这样 `rebuild()` 返回的
+    // `banks` 与之后 `stats()?.banks` 永远是同一个数字(E-04)。
+    // 旧实现这里数的是「加载了几个 `LoadResult`」,而 `stats()` 数的是
+    // `COUNT(DISTINCT src) FROM q`(只数题库)→ 同一个库报出两个数字。
+    stats.banks = count_index_sources(tx)?;
     Ok(stats)
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct BuildStats {
+    /// 索引里出现的**不同来源**数(题库 + 问答材料)。
+    ///
+    /// 口径:`q.src` ∪ `card.src` 的 distinct 个数 —— 与
+    /// [`IndexBuilder::stats`] 完全一致(同一查询),所以「rebuild 报了几个
+    /// bank」与「stats 报了几个 bank」永远对得上(E-04)。
     pub banks: usize,
+    /// 题目数。`rebuild()` / `populate()` 给的是**输入计数**(处理了多少题),
+    /// [`IndexBuilder::stats`] 给的是 DB 里的**行数**(同 id 重复会被合并)。
     pub questions: usize,
     pub cards: usize,
     /// 加载错误总数(文件级 + source 级 + 行级)。
@@ -877,74 +922,52 @@ fn upsert_meta(conn: &Connection, k: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
+/// 当前时刻的 ISO-8601 UTC 时间戳(`2026-11-20T04:35:12Z`)。
+///
+/// 写进 `meta.last_rebuild_at` —— **值必须与键名相符**:键叫 `last_rebuild_at`,
+/// 值就该是一个「时刻」。旧实现函数名叫 `now_iso8601` 却返回 `unix:<secs>`:
+/// 名字与实现直接矛盾,任何按 ISO-8601 解析的消费者(日志聚合、外部工具)都会失败。
 fn now_iso8601() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    format!("unix:{secs}")
+    format_iso8601(secs)
 }
 
-/// 用一个 `Source` trait object 直接构建,绕过 inventory(便于测试 + future remote source)。
-pub fn build_with_source<S: Source>(
-    conn: &mut Connection,
-    source: &S,
-    data_root: &Path,
-) -> Result<BuildStats> {
-    conn.execute_batch(CREATE_Q)
-        .map_err(|e| EngineError::other(format!("create q: {e}")))?;
-    conn.execute_batch(CREATE_IDX_NQ)
-        .map_err(|e| EngineError::other(format!("idx_nq: {e}")))?;
-    conn.execute_batch(CREATE_IDX_NQSTEM)
-        .map_err(|e| EngineError::other(format!("idx_nqstem: {e}")))?;
-    conn.execute_batch(CREATE_IDX_SRC)
-        .map_err(|e| EngineError::other(format!("idx_src: {e}")))?;
-    conn.execute_batch(CREATE_Q_FTS)
-        .map_err(|e| EngineError::other(format!("create q_fts: {e}")))?;
-    conn.execute_batch(CREATE_CARD)
-        .map_err(|e| EngineError::other(format!("create card: {e}")))?;
-    conn.execute_batch(CREATE_CARD_FTS)
-        .map_err(|e| EngineError::other(format!("create card_fts: {e}")))?;
-    conn.execute_batch(CREATE_META)
-        .map_err(|e| EngineError::other(format!("create meta: {e}")))?;
-    conn.execute("DELETE FROM q", [])
-        .map_err(|e| EngineError::from_source("delete q", e))?;
-    conn.execute("DELETE FROM q_fts", [])
-        .map_err(|e| EngineError::from_source("delete q_fts", e))?;
-    conn.execute("DELETE FROM card", [])
-        .map_err(|e| EngineError::from_source("delete card", e))?;
-    conn.execute("DELETE FROM card_fts", [])
-        .map_err(|e| EngineError::from_source("delete card_fts", e))?;
+/// Unix 秒 → ISO-8601 UTC(`YYYY-MM-DDTHH:MM:SSZ`)。
+///
+/// 不引 `chrono` 依赖(仓库刻意保持依赖面小):Unix 秒 → 民用日期用
+/// Howard Hinnant 的 `civil_from_days`(`days_from_civil` 的逆运算,公历)。
+fn format_iso8601(secs: i64) -> String {
+    const SECS_PER_DAY: u64 = 86_400;
+    let secs = secs.max(0) as u64;
+    let (y, m, d) = civil_from_days((secs / SECS_PER_DAY) as i64);
+    let sod = secs % SECS_PER_DAY;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    )
+}
 
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| EngineError::other(format!("begin: {e}")))?;
-    let outcome = source.load(data_root)?;
-    let mut stats = BuildStats::default();
-    for issue in outcome.issues {
-        tracing::warn!(
-            source = %issue.source_id,
-            path = %issue.path.display(),
-            error = %issue.message,
-            "source file load failed — 跳过该文件"
-        );
-        stats.errors += 1;
-        stats.issues.push(issue);
-    }
-    for r in outcome.results {
-        stats.banks += 1;
-        insert_load_result(
-            &tx,
-            &r,
-            &mut stats.questions,
-            &mut stats.cards,
-            &mut stats.errors,
-        )?;
-    }
-    tx.commit()
-        .map_err(|e| EngineError::other(format!("commit: {e}")))?;
-    Ok(stats)
+/// 自 1970-01-01 起的天数 → `(年, 月, 日)`(公历,格里高利历)。
+///
+/// Hinnant 算法:把天数平移到「自 0000-03-01 起」,用 400 年 = 146097 天的
+/// 循环拆出「年内的第几天」,再按 3 月起的月长表还原月/日。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468; // 平移到 0000-03-01
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11](3 月起算)
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m as u32, d)
 }
 
 /// 打开一个只读的查询连接(给 search 用)。
@@ -960,7 +983,6 @@ pub fn open_readonly(db_path: &Path) -> Result<Connection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::json_banks::JsonBanksSource;
 
     fn small_tempdir() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
@@ -1033,12 +1055,146 @@ mod tests {
         assert_eq!(s.banks, 0);
     }
 
+    // ================ E-04:`rebuild().banks` 与 `stats().banks` 必须同口径 ================
+
+    /// E-04:同一个库,`rebuild()` 与 `stats()` 报出的 `banks` 必须是**同一个数字**。
+    ///
+    /// 修复前:
+    /// - `rebuild` 数的是「加载了几个来源」(`LoadResult` 个数)—— 题库 **+** 问答材料;
+    /// - `stats` 数的是 `COUNT(DISTINCT src) FROM q` —— **只数题库**,
+    ///   问答材料来源(只产卡片、不产题)被整个漏掉。
+    ///
+    /// 审计实测:3 个 json 题库 + 2 个 crawl 问答文件 → `rebuild` 报 5、`stats` 报 3。
+    /// 两个公开 API 报同一个库的两个数字 → 调用方无法互相校验。
+    ///
+    /// 口径定为「**索引里出现的不同来源数**」(`q.src` ∪ `card.src`),
+    /// 与 CLI / GUI 展示的「N bank」一致(它们展示的都是 rebuild 的口径)。
     #[test]
-    fn build_with_json_banks_source_round_trip() {
+    fn rebuild_banks_agrees_with_stats_banks() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(&crawl).unwrap();
+        for (name, qid) in [("a.json", "a-1"), ("b.json", "b-1")] {
+            std::fs::write(
+                banks.join(name),
+                format!(
+                    r#"{{"meta":{{"title":"T"}},"questions":[{{"id":"{qid}","question":"题干{qid}","answerKeys":["A"]}}]}}"#
+                ),
+            )
+            .unwrap();
+        }
+        for name in ["甲-问答.json", "乙-问答.json"] {
+            std::fs::write(
+                crawl.join(name),
+                r#"{"questions":[{"num":1,"q":"问答题干","a":"答案"}]}"#,
+            )
+            .unwrap();
+        }
+
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        let rebuilt = b.rebuild(dir.path()).expect("rebuild");
+        let current = b.stats().expect("stats");
+
+        assert_eq!(rebuilt.questions, 2, "2 个题库各 1 题");
+        assert_eq!(rebuilt.cards, 2, "2 个问答材料各 1 张卡");
+        assert_eq!(
+            rebuilt.banks, current.banks,
+            "rebuild 与 stats 报出的 bank 数必须一致(rebuild={} / stats={})",
+            rebuilt.banks, current.banks
+        );
+        assert_eq!(
+            current.banks, 4,
+            "4 个来源(2 个题库 + 2 个问答材料)都要计入 —— 问答材料来源不产题,\
+             但它是索引里的一等内容"
+        );
+    }
+
+    // ================ E-05:`meta.last_rebuild_at` 必须是真正的时刻 ================
+
+    /// Unix 秒 → ISO-8601 的换算必须精确(期望值是已知epoch,不是「跑出来就是这样」)。
+    ///
+    /// `1970-01-01T00:00:00Z` = epoch 0;`2023-11-14T22:13:20Z` = epoch 1700000000;
+    /// `2026-01-01T00:00:00Z` = epoch 1767225600(2024 是闰年,+366 天)。
+    #[test]
+    fn format_iso8601_matches_known_epochs() {
+        assert_eq!(format_iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(format_iso8601(1_767_225_600), "2026-01-01T00:00:00Z");
+        // 闰日 + 年末边界
+        assert_eq!(format_iso8601(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(format_iso8601(1_735_689_599), "2024-12-31T23:59:59Z");
+    }
+
+    /// E-05:`meta.last_rebuild_at` 里存的必须是一个**像样的 ISO-8601 时刻**。
+    ///
+    /// 修复前:值是 `unix:<secs>` —— 键名说「时刻」,值却是自造格式,
+    /// 任何按 ISO-8601 解析的消费者(日志聚合、外部工具)都会失败。
+    /// 函数名 `now_iso8601` 也与实现直接矛盾。
+    #[test]
+    fn last_rebuild_at_meta_is_iso8601_timestamp() {
+        let dir = small_tempdir();
+        // banks/ 与 crawl/ 都要在,否则 source 级失败会让 rebuild 返回 Err
+        std::fs::create_dir_all(dir.path().join("banks")).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        b.rebuild(dir.path()).expect("rebuild");
+
+        let v: String = b
+            .connection()
+            .query_row("SELECT v FROM meta WHERE k = 'last_rebuild_at'", [], |r| {
+                r.get(0)
+            })
+            .expect("meta.last_rebuild_at 必须存在");
+
+        assert!(
+            !v.contains("unix:"),
+            "旧的 `unix:<secs>` 与键名 `last_rebuild_at` 不符(E-05):{v}"
+        );
+        assert_eq!(
+            v.len(),
+            20,
+            "ISO-8601 UTC 形如 `2026-11-20T04:35:12Z`,实际:{v}"
+        );
+        assert!(v.ends_with('Z'), "必须是 UTC(Z 结尾):{v}");
+
+        let (date, time_part) = v.split_once('T').expect("必须含 'T'");
+        let dp: Vec<&str> = date.split('-').collect();
+        assert_eq!(dp.len(), 3, "日期必须是 YYYY-MM-DD:{v}");
+        let year: i64 = dp[0].parse().expect("年份必须是数字");
+        let month: u32 = dp[1].parse().expect("月份必须是数字");
+        let day: u32 = dp[2].parse().expect("日期必须是数字");
+        assert!((1..=12).contains(&month), "月份不合理:{v}");
+        assert!((1..=31).contains(&day), "日期不合理:{v}");
+
+        let tp: Vec<&str> = time_part.trim_end_matches('Z').split(':').collect();
+        assert_eq!(tp.len(), 3, "时间必须是 HH:MM:SS:{v}");
+        let hh: u32 = tp[0].parse().expect("小时必须是数字");
+        let mm: u32 = tp[1].parse().expect("分钟必须是数字");
+        let ss: u32 = tp[2].parse().expect("秒必须是数字");
+        assert!(hh < 24 && mm < 60 && ss < 60, "时间不合理:{v}");
+
+        // 必须是**当下**的时刻,不是 1970 或别的垃圾值
+        let now_year: i64 = format_iso8601(crate::cache::now_secs())[..4]
+            .parse()
+            .unwrap();
+        assert!(
+            (now_year - 1..=now_year + 1).contains(&year),
+            "存的必须是当下的时刻(当前年份 {now_year}),实际:{v}"
+        );
+    }
+
+    #[test]
+    fn rebuild_indexes_json_banks_source_round_trip() {
         // 准备临时 banks 目录(只放 1 个最小题库 JSON)
         let dir = small_tempdir();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        // crawl/ 也要建:rebuild 走**全部**已注册 source,缺 crawl/ 会让
+        // CrawlCardsSource 整体失败(记 1 个 error),与本测试的意图无关。
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         std::fs::write(
             banks.join("demo.json"),
             r#"{
@@ -1082,11 +1238,12 @@ mod tests {
         .unwrap();
         std::fs::write(banks.join("ignored.json.bak"), "{}").unwrap();
 
-        let mut conn = Connection::open_in_memory().unwrap();
-        let stats = build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        let stats = b.rebuild(dir.path()).unwrap();
         assert_eq!(stats.banks, 1, "1 个主 bank,answers/bak 被跳");
         assert_eq!(stats.questions, 2);
 
+        let conn = b.connection();
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
             .unwrap();
@@ -1111,6 +1268,7 @@ mod tests {
         let dir = small_tempdir();
         let banks = dir.path().join("banks");
         std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
         std::fs::write(
             banks.join("synth.json"),
             r#"{
@@ -1122,10 +1280,11 @@ mod tests {
         )
         .unwrap();
 
-        let mut conn = Connection::open_in_memory().unwrap();
-        let stats = build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        let stats = b.rebuild(dir.path()).unwrap();
         assert_eq!(stats.questions, 1);
-        let id: String = conn
+        let id: String = b
+            .connection()
             .query_row("SELECT id FROM q", [], |r| r.get(0))
             .unwrap();
         assert_eq!(id, "synth-0", "Rust 约定:<bank_id>-<idx>");
@@ -1560,6 +1719,77 @@ mod tests {
             .unwrap();
         assert_eq!(user_version, SCHEMA_VERSION as i64);
         let meta_version: String = conn
+            .query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(meta_version, SCHEMA_VERSION.to_string());
+    }
+
+    /// E-07:建索引**必须**先迁移旧 schema —— 旧库上不能静默产出 0 题索引。
+    ///
+    /// 修复前:存在**第二条**建索引路径(`build_with_source`),它只跑
+    /// `CREATE TABLE IF NOT EXISTS`(旧表存在就不动)、**不跑迁移**,
+    /// 于是 `INSERT ... ON CONFLICT(src, id) DO UPDATE` 在旧主键(`id` 单列)上
+    /// **每行都报错** → 每题被行级跳过 → `questions = 0`、`issues` 为空、
+    /// 函数却返回 `Ok` —— 静默数据丢失
+    /// (审计实测:`banks=1 questions=0 cards=0 errors=2 issues=[]`)。
+    ///
+    /// 现在建索引**只有一条路径**(`IndexBuilder::rebuild` → `init_schema` → 迁移),
+    /// 这条测试钉住它的行为:旧库上 rebuild 必须真的把题建进索引。
+    #[test]
+    fn rebuild_on_legacy_db_migrates_then_indexes_questions() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        std::fs::write(
+            banks.join("legacy.json"),
+            r#"{"meta":{"title":"旧库"},"questions":[
+                {"id":"L-1","number":1,"type":"single","question":"旧库题干","answerKeys":["A"]}
+            ]}"#,
+        )
+        .unwrap();
+
+        // 造一个旧 schema 的库:`q` 的主键是 `id`(单列),不是 `(src, id)`。
+        let db_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE q (id TEXT PRIMARY KEY, num INTEGER, type TEXT, question TEXT,
+                    nq TEXT, nqstem TEXT, answer TEXT, answerText TEXT, analysis TEXT,
+                    src TEXT, chapter TEXT);
+                 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+                 INSERT INTO q VALUES('old-1', 1, 'single', '旧行', '旧nq', '旧nqstem',
+                    'A', '答案', '', 'bankA', '');",
+            )
+            .unwrap();
+        }
+
+        let mut b = IndexBuilder::open(&db_path).unwrap();
+        let stats = b.rebuild(dir.path()).expect("rebuild 必须成功");
+
+        // (a) 题真的进了索引 —— 不是「0 题 + 空 issues」的静默失败
+        assert_eq!(stats.questions, 1, "题必须真的进索引");
+        assert!(
+            stats.issues.is_empty(),
+            "不该有加载 issue:{:?}",
+            stats.issues
+        );
+        assert_eq!(b.stats().unwrap().questions, 1, "DB 里必须有这 1 题");
+        let nq: String = b
+            .connection()
+            .query_row("SELECT nq FROM q WHERE id = 'L-1'", [], |r| r.get(0))
+            .unwrap();
+        assert!(nq.contains("旧库题干"), "入库的题内容不对:nq={nq}");
+
+        // (b) 迁移发生了:主键已是 (src, id),版本号双写
+        assert!(
+            pk_is(b.connection(), "q", &["src", "id"]).unwrap(),
+            "q 主键应迁到 (src, id)"
+        );
+        let meta_version: String = b
+            .connection()
             .query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| {
                 r.get(0)
             })

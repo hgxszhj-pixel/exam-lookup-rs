@@ -27,7 +27,8 @@
 //!
 //! 文件名 glob:`<bank>-问答.json`(任意前缀 + `-问答.json`)与 `<bank>问答.json`(无连字符)
 //! —— 例:`考点解析-问答.json` / `公开问答-安康保密25题-问答.json` / `数字考点-问答.json`。
-//! 简化:用 `contains("问答") && ends_with(".json")` 匹配,排除 `*.bak`。
+//! 简化:用 `contains("问答") && ends_with(".json")` 匹配 —— 备份文件(`*.json.bak`)
+//! 的后缀不是 `.json`,天然被排除,不需要额外的 `.bak` 判断。
 
 use crate::error::EngineError;
 use crate::source::{LoadIssue, LoadOutcome, LoadResult, Source, SourceEntry};
@@ -86,12 +87,18 @@ impl Source for CrawlCardsSource {
                 }
             };
 
-            // 只处理 .json 后缀且文件名含「问答」,跳过 .bak
+            // 只处理 `.json` 后缀且文件名含「问答」。
+            //
+            // **备份文件(`*.bak`)由 `ends_with(".json")` 一并挡掉**:
+            // 一个文件名不可能同时以 `.json` 和 `.bak` 结尾
+            // (`x.json.bak` 以 `.bak` 结尾 → 必然不以 `.json` 结尾)。
+            // 这里原先还有一个 `fname.ends_with(".bak")` 分支,永远排在
+            // `ends_with(".json")` 之后 → 恒假,已删除(行为不变)。
             let fname = match path.file_name().and_then(|s| s.to_str()) {
                 Some(s) => s,
                 None => continue,
             };
-            if !fname.ends_with(".json") || !fname.contains("问答") || fname.ends_with(".bak") {
+            if !fname.ends_with(".json") || !fname.contains("问答") {
                 continue;
             }
 
@@ -266,33 +273,13 @@ inventory::submit!(SourceEntry {
 mod tests {
     use super::*;
 
-    mod tempdir {
-        use std::path::PathBuf;
-        pub struct TempDir(PathBuf);
-        impl TempDir {
-            pub fn new(prefix: &str) -> std::io::Result<Self> {
-                let pid = std::process::id();
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos();
-                let path = std::env::temp_dir().join(format!("{}-{}-{}", prefix, pid, nanos));
-                std::fs::create_dir_all(&path)?;
-                Ok(Self(path))
-            }
-            pub fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
+    /// 临时目录(`tempfile` 已是 dev-dependency,不再手搓一份)。
+    fn temp_dir(prefix: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(prefix).tempdir().unwrap()
     }
 
-    fn fixture_dir() -> tempdir::TempDir {
-        let dir = tempdir::TempDir::new("exam-engine-crawl-cards").unwrap();
+    fn fixture_dir() -> tempfile::TempDir {
+        let dir = temp_dir("exam-engine-crawl-cards");
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
 
@@ -361,7 +348,7 @@ mod tests {
     /// 而 `card_fts` 不去重 → 行数不等 → join 扇出。
     #[test]
     fn duplicate_num_in_same_file_yields_unique_card_ids() {
-        let dir = tempdir::TempDir::new("exam-engine-crawl-dup").unwrap();
+        let dir = temp_dir("exam-engine-crawl-dup");
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
         std::fs::write(
@@ -398,6 +385,14 @@ mod tests {
         assert_eq!(results.len(), 2, "示例 + 部分空");
         let names: Vec<&str> = results.iter().map(|r| r.bank_id.as_str()).collect();
         assert_eq!(names, vec!["示例-问答", "部分空-问答"]);
+        // E-10:备份文件(`示例-问答.json.bak`)必须被跳过。
+        // 它含「问答」,只有「后缀必须是 `.json`」这条规则能挡住它 ——
+        // 一个文件名不可能同时以 `.json` 和 `.bak` 结尾,所以**不需要**
+        // 额外的 `.bak` 判断(原先那个分支恒假,已删)。
+        assert!(
+            !names.iter().any(|n| n.contains(".bak")),
+            "备份文件不得被载入(实际:{names:?})"
+        );
     }
 
     #[test]
@@ -461,7 +456,7 @@ mod tests {
     /// 卡片的身份就是问题(title = q),空标题既没法展示也没法检索。
     #[test]
     fn card_without_question_is_skipped_and_reported() {
-        let dir = tempdir::TempDir::new("exam-engine-crawl-noq").unwrap();
+        let dir = temp_dir("exam-engine-crawl-noq");
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
         std::fs::write(
@@ -494,7 +489,7 @@ mod tests {
     /// 有问句、没答案 → 保留:问题本身就是卡片内容(body 为空)。
     #[test]
     fn card_without_answer_is_kept_with_empty_body() {
-        let dir = tempdir::TempDir::new("exam-engine-crawl-noa").unwrap();
+        let dir = temp_dir("exam-engine-crawl-noa");
         let crawl = dir.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
         std::fs::write(
@@ -511,7 +506,7 @@ mod tests {
 
     #[test]
     fn load_synthetic_id_when_num_missing() {
-        let tmp = tempdir::TempDir::new("exam-engine-crawl-cards-2").unwrap();
+        let tmp = temp_dir("exam-engine-crawl-cards-2");
         let crawl = tmp.path().join("crawl");
         std::fs::create_dir_all(&crawl).unwrap();
         std::fs::write(

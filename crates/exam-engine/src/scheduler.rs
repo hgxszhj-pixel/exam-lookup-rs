@@ -115,14 +115,6 @@ impl Scheduler {
         });
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// 纯函数:返回应该触发的 entry 索引。
     ///
     /// 不实际 load,只读 cache + `last_run`,便于单测。
@@ -377,7 +369,6 @@ impl Scheduler {
     ) -> Vec<TickOutcome> {
         let start = Instant::now();
         let mut all = Vec::new();
-        let base_now = crate::cache::now_secs();
         while !stop.load(Ordering::Relaxed) && start.elapsed() < duration {
             // 推进 now_secs(每次 tick 用真实时间,保证 cache age 计算正确)
             let now = crate::cache::now_secs();
@@ -386,8 +377,6 @@ impl Scheduler {
                 all.extend(outcomes);
             }
             std::thread::sleep(self.config.tick_resolution);
-            // 防止 base_now 永不读
-            let _ = base_now;
         }
         all
     }
@@ -529,11 +518,13 @@ mod tests {
     }
 
     #[test]
-    fn new_scheduler_is_empty() {
+    fn new_scheduler_has_no_due_sources() {
         let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
         let s = Scheduler::new(store);
-        assert!(s.is_empty());
-        assert_eq!(s.len(), 0);
+        // 调度器刚建好时没有注册任何 source → 没有任何 source 该被触发。
+        // (原先这里断言的是 `s.is_empty()` / `s.len()` —— 那两个访问器只被
+        //  自己这条测试调用,已随死链一起删除。)
+        assert!(s.due_indices(now_secs()).unwrap().is_empty());
     }
 
     #[test]

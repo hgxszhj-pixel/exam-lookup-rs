@@ -1,17 +1,15 @@
-//! 题干 / 选项 / 答案 解析与归一化(对齐 Python `solve.py::norm` / `stem_of`)。
+//! 题干 / 答案 解析与归一化(对齐 Python `solve.py::norm` / `stem_of`)。
 //!
 //! 关键不变量:
 //! - `norm(s)` 与 Python `_PUNC` 正则行为一致(同样的 unicode 标点集合)
 //! - `stem_of(s)` 与 Python `stem_of` 一致:剥离 `(X)` 注解 + `A.` 选项前缀 + 尾标点
 //! - 解析失败必须返回 `None` 而非 panic;空字符串归一为空
 //!
-//! **设计取舍**:不引入 `regex` crate 依赖,所有解析用 char-by-char 扫描完成;
-//! Python 的 `re.findall(r"([A-D])[.、．]\s*([^A-D]{2,40}?)(?=\s*[A-D]...|$)")`
-//! 等价于「切分 + 取首尾非选项字符区间」的状态机。
-
-use std::borrow::Cow;
-
-use crate::types::BankOption;
+//! **设计取舍**:不引入 `regex` crate 依赖,所有解析用 char-by-char 扫描完成。
+//!
+//! **选项不在这里解析**:题库的选项走结构化字段(`types::Question.options`,
+//! 由 `source/json_banks.rs` 从 JSON 的 `options[]` 数组直接读出),
+//! 不再从题干文本里「猜」选项 —— 手写解析器与结构化字段并存会让两边漂移。
 
 /// 标点符号集合 — 与 Python `_PUNC` 严格对齐:
 /// `\s`，。、；：！？（）《》【】<>,.;:!?()[]"'’‘“”\-—_/\\|`
@@ -214,104 +212,17 @@ pub fn cjk_expand(s: &str) -> String {
     out
 }
 
-fn is_cjk(ch: char) -> bool {
+/// 是否是 CJK 字符(CJK 统一表意文字 + 扩展 A + 兼容表意文字)。
+///
+/// **全 crate 只有这一份定义** —— 索引侧(`cjk_expand`)与查询侧
+/// (`search::build_fts_term`)必须对「什么是 CJK」有完全相同的判断,
+/// 否则一边插空格一边不插 → token 对不上 → 命中静默丢失。
+pub(crate) fn is_cjk(ch: char) -> bool {
     matches!(ch,
         '\u{4E00}'..='\u{9FFF}' |     // CJK Unified
         '\u{3400}'..='\u{4DBF}' |     // CJK Ext A
         '\u{F900}'..='\u{FAFF}'       // CJK Compat
     )
-}
-
-/// 从题干中解析出选项字典 `{A: ..., B: ..., ...}`(对齐 Python `solve.py` 的 opts regex)。
-///
-/// 启发:每出现 `[A-D]<sep>`,扫描到下一个 `[A-D]<sep>` 或字符串末尾,中间文本即选项内容。
-pub fn parse_options(question: &str) -> Option<Vec<(char, String)>> {
-    let mut out: Vec<(char, String)> = Vec::new();
-    let chars: Vec<(usize, char)> = question.char_indices().collect();
-    let mut i = 0;
-    while i + 1 < chars.len() {
-        let (first_idx, first) = chars[i];
-        if !matches!(first, 'A'..='D' | 'a'..='d') {
-            i += 1;
-            continue;
-        }
-        // 第二字符必须是分隔符
-        let (sep_chars, after_sep_idx) = match chars[i + 1].1 {
-            '.' => (1usize, i + 2),
-            '\u{3001}' | '\u{FF0E}' => (1, i + 2),
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-
-        // 跳过分隔符后的空白
-        let mut start = after_sep_idx;
-        while start < chars.len() && matches!(chars[start].1, ' ' | '\t' | '\n' | '\r') {
-            start += 1;
-        }
-        let start_byte = chars
-            .get(start)
-            .map(|(idx, _)| *idx)
-            .unwrap_or(question.len());
-
-        // 找到下一个选项起点或字符串末尾
-        let mut end = chars.len();
-        let mut j = start;
-        while j < chars.len() {
-            let c = chars[j].1;
-            if matches!(c, 'A'..='D' | 'a'..='d')
-                && j + 1 < chars.len()
-                && matches!(chars[j + 1].1, '.' | '\u{3001}' | '\u{FF0E}')
-            {
-                end = j;
-                break;
-            }
-            j += 1;
-        }
-        let end_byte = chars
-            .get(end)
-            .map(|(idx, _)| *idx)
-            .unwrap_or(question.len());
-
-        let text = question[start_byte..end_byte].trim_end();
-        if !text.is_empty() {
-            let key = first.to_ascii_uppercase();
-            if !out.iter().any(|(k, _)| *k == key) {
-                out.push((key, text.to_string()));
-            }
-        }
-
-        // 推进:i 到 end 或 after_sep + sep_chars,取大者避免死循环
-        i = end.max(after_sep_idx + sep_chars);
-        let _ = first_idx; // 抑制未用警告(为日志预留)
-    }
-
-    if out.len() >= 2 {
-        Some(out)
-    } else {
-        None
-    }
-}
-
-/// 把 `[(char, String)]` 转成 `Vec<BankOption>`。
-pub fn to_bank_options(opts: &[(char, String)]) -> Vec<BankOption> {
-    opts.iter()
-        .map(|(k, v)| BankOption {
-            key: k.to_string(),
-            text: v.clone(),
-        })
-        .collect()
-}
-
-/// 借用版 norm:已干净的输入返回 `Cow::Borrowed`,否则归一化后返回 `Cow::Owned`。
-pub fn norm_borrowed(s: &str) -> Cow<'_, str> {
-    let needs_norm = s.chars().any(|c| is_punct(c) || c.is_whitespace());
-    if needs_norm {
-        Cow::Owned(norm(s))
-    } else {
-        Cow::Borrowed(s)
-    }
 }
 
 #[cfg(test)]
@@ -513,41 +424,22 @@ mod tests {
         assert_eq!(join_answer_text(&[]), "");
     }
 
+    /// `is_cjk` 是索引侧与查询侧**共用**的一份定义(见 `parse::is_cjk`)。
+    ///
+    /// 这条把它钉住:边界值(Ext A / 兼容表意文字)一旦漂移,
+    /// `cjk_expand` 与 `search::build_fts_term` 就会对同一个字给出不同判断 →
+    /// 一边插空格一边不插 → token 对不上 → 命中静默丢失。
     #[test]
-    fn parse_options_extracts_lettered_choices() {
-        let q = "题干。A. 选项一 B. 选项二 C. 选项三";
-        let opts = parse_options(q).expect("应能解析出选项");
-        assert_eq!(opts.len(), 3);
-        assert_eq!(opts[0].0, 'A');
-        assert_eq!(opts[0].1, "选项一");
-        assert_eq!(opts[2].0, 'C');
-    }
-
-    #[test]
-    fn parse_options_returns_none_for_short_questions() {
-        assert!(parse_options("就一句话").is_none());
-        assert!(parse_options("").is_none());
-    }
-
-    #[test]
-    fn to_bank_options_converts_tuple_list() {
-        let opts = vec![('A', "x".into()), ('B', "y".into())];
-        let bank = to_bank_options(&opts);
-        assert_eq!(bank.len(), 2);
-        assert_eq!(bank[0].key, "A");
-        assert_eq!(bank[0].text, "x");
-    }
-
-    #[test]
-    fn norm_borrowed_returns_borrowed_for_clean_input() {
-        let owned = norm_borrowed("plaintext");
-        assert!(matches!(owned, Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn norm_borrowed_returns_owned_for_punctuated_input() {
-        let owned = norm_borrowed("with, punct");
-        assert!(matches!(owned, Cow::Owned(_)));
+    fn is_cjk_covers_unified_ext_a_and_compat() {
+        assert!(is_cjk('中'), "CJK 统一表意文字");
+        assert!(is_cjk('\u{3400}'), "CJK 扩展 A 下界");
+        assert!(is_cjk('\u{4DBF}'), "CJK 扩展 A 上界");
+        assert!(is_cjk('\u{F900}'), "CJK 兼容表意文字");
+        assert!(!is_cjk('a'), "ASCII 字母不是 CJK");
+        assert!(!is_cjk('0'), "ASCII 数字不是 CJK");
+        assert!(!is_cjk('\u{3000}'), "全角空格不是 CJK");
+        assert!(!is_cjk('\u{FF10}'), "全角数字不是 CJK");
+        assert!(!is_cjk('\u{FF71}'), "半角片假名不是 CJK");
     }
 }
 

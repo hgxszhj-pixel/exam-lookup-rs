@@ -73,8 +73,15 @@ pub struct CacheEntry {
 }
 
 impl CacheEntry {
+    /// 距今多少秒(负数按 0 算 —— 时钟回拨)。
+    ///
+    /// **饱和减法**:`fetched_at` 是 DB 里的一列,内容不受约束,
+    /// 损坏行可能是 `i64::MIN`。普通减法在 debug 构建里 panic
+    /// (`attempt to subtract with overflow`),release 构建回绕成负数 →
+    /// `.max(0)` → age = 0 → 状态恒为 `Fresh` → 该 source **永远不再刷新**。
+    /// 饱和减法把这种情况变成「非常旧」(`i64::MAX`)→ 判为 `Expired` → 照常刷新。
     pub fn age_secs(&self, now: i64) -> i64 {
-        (now - self.fetched_at).max(0)
+        now.saturating_sub(self.fetched_at).max(0)
     }
 }
 
@@ -136,8 +143,11 @@ fn live_interval(source_id: &str) -> Option<Interval> {
 /// - `age < ttl` → Fresh
 /// - `ttl ≤ age < 2×ttl` → Stale
 /// - `age ≥ 2×ttl` → Expired
+///
+/// **饱和减法**:`fetched_at` 是 DB 里的裸整数,损坏行可能是 `i64::MIN`。
+/// 普通减法会溢出(debug panic / release 回绕成 0 → 永远 `Fresh` → 永不刷新)。
 pub fn compute_status(fetched_at: i64, ttl_secs: u64, now: i64) -> CacheStatus {
-    let age = (now - fetched_at).max(0) as u64;
+    let age = now.saturating_sub(fetched_at).max(0) as u64;
     if age < ttl_secs {
         CacheStatus::Fresh
     } else if age < ttl_secs.saturating_mul(2) {
@@ -608,6 +618,75 @@ mod tests {
         };
         assert_eq!(e.age_secs(50), 0);
         assert_eq!(e.age_secs(200), 100);
+    }
+
+    // ================ E-06:`fetched_at` 损坏行不得让 age 计算溢出 ================
+
+    /// E-06:`fetched_at = i64::MIN` 的损坏行不得让 age 计算溢出。
+    ///
+    /// `fetched_at` 是 DB 里的一列(`INTEGER NOT NULL`),内容不受约束。
+    /// 修复前:`(now - self.fetched_at)` 在 debug 构建里**panic**
+    /// (`attempt to subtract with overflow`);release 构建回绕成负数 →
+    /// `.max(0)` → age = 0 → 状态恒为 `Fresh` → 该 source **永远不再刷新**。
+    ///
+    /// 这条路径在 `should_refresh` → `schedule_sources` → `tick` 里,
+    /// panic 会直接打死调度线程 —— 正是 R-027 修「poisoned mutex 不该 panic
+    /// 掉调度线程」时想避免的形状。
+    #[test]
+    fn age_secs_does_not_overflow_on_corrupt_fetched_at() {
+        let e = CacheEntry {
+            source_id: "x".into(),
+            fetched_at: i64::MIN,
+            ttl_secs: 60,
+            status: CacheStatus::Fresh,
+            banks: 0,
+            questions: 0,
+            notes: None,
+        };
+        let age = e.age_secs(1_700_000_000);
+        assert!(
+            age > 0,
+            "损坏行的 age 必须是**很大的正数**(不得回绕成 0),实际 {age}"
+        );
+    }
+
+    /// E-06:同样的溢出在 `compute_status` 里也有一份 —— 状态必须是 `Expired`
+    /// (该刷新),不得恒为 `Fresh`(那就永远不刷新了)。
+    #[test]
+    fn compute_status_on_corrupt_fetched_at_is_expired() {
+        assert_eq!(
+            compute_status(i64::MIN, 60, 1_700_000_000),
+            CacheStatus::Expired,
+            "损坏行必须被判为过期"
+        );
+    }
+
+    /// E-06:从 DB 读出损坏行也必须安全 —— `CacheStore::get` 走的是
+    /// `row_to_entry` → `compute_status`。
+    #[test]
+    fn cache_store_reads_corrupt_fetched_at_without_panicking() {
+        let store = CacheStore::open_in_memory().unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO cache_meta(source_id, fetched_at, ttl_secs, status, banks, questions, notes)
+                 VALUES ('corrupt', ?, 60, 'fresh', 1, 1, NULL)",
+                params![i64::MIN],
+            )
+            .unwrap();
+        let entry = store
+            .get("corrupt", Interval::Slow)
+            .unwrap()
+            .expect("entry must exist");
+        assert_eq!(
+            entry.status,
+            CacheStatus::Expired,
+            "损坏行必须被判为过期(修复前是 fresh → 永远不刷新)"
+        );
+        assert!(
+            should_refresh(Some(&entry), Interval::Slow, now_secs()),
+            "损坏行必须触发刷新"
+        );
     }
 
     /// Regression for Step 0.1 (2026-10-12 audit fix): dropping the
