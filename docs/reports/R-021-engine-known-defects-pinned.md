@@ -7,6 +7,19 @@
 **日期**:2026-11-13
 **工具链**:`rustc 1.99.1` / `cargo 1.99.1`(与 `rust-toolchain.toml` 一致)
 
+> ⚠ **本报告已被 [`R-027`](./R-027-engine-hygiene.md) 取代(2026-11-16)。**
+>
+> 下面 §0 的「已修复:0 项 / 6 条 pinned red」是 **2026-11-13 当时**的快照,**保留原样**以记录历史。
+> 现状(2026-11-20 实测):
+> - 全仓 `#[ignore]` **0 个** —— 6 条 pinned 用例**全部转成常跑并通过**。
+> - 其中 **2 条被真的修掉**(不只是解除钉红):LIKE 兜底 score 改成 `-1000.0` 哨兵
+>   (`crates/exam-engine/src/search.rs:69`)、`EngineError` 新增 `from_source` 保住类型化 source
+>   (`crates/exam-engine/src/error.rs:85`)。其余 4 条由 R-027 的引擎卫生修复带绿。
+> - item 5 的用例**改名**:`engine_error_other_keeps_typed_source_so_downcast_can_recover_it`
+>   → `engine_error_from_source_keeps_typed_source_so_downcast_can_recover_it`
+>   (`crates/exam-engine/src/error.rs:131`)。
+> - 因此 §5「复现命令」里的 `-- --ignored` 现在**跑不出任何东西**(0 条 ignored)。
+
 ---
 
 ## 0. 结论摘要
@@ -21,6 +34,9 @@
 | 6 | LIKE 兜底 score 硬编码 `0.0`,排在负 bm25 之上 | `crates/exam-engine/src/search.rs:193`(+`:276`) | `search::tests::like_fallback_score_never_outranks_fts_relevance_score` | **PINNED red** |
 
 **已修复:0 项。已钉住(pinned red):6 项。**
+
+> ⚠ **这条结论已被 [`R-027`](./R-027-engine-hygiene.md) 取代** —— 6 条现在全部转成常跑并通过
+> (2 条真修 + 4 条被引擎卫生修复带绿),`#[ignore]` 全仓 0 个。详见本报告顶部的取代说明。
 
 ### 为什么 6 项全部 pinned 而不是就地修掉
 

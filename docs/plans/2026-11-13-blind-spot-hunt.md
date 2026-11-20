@@ -137,7 +137,13 @@
 ```
 gh auth refresh -h github.com -s workflow
 ```
-在此之前能做的:把 `ci.yml` 里 **`--locked` 用在 `fmt` 上**(现在 fmt 不用 `--locked`,与其它步骤不一致)、补一个 `workflow_dispatch` 手动跑 parity 的入口说明、把 perf job 的 scale 语义写进 job summary。
+在此之前能做的:补一个 `workflow_dispatch` 手动跑 parity 的入口说明、把 perf job 的 scale 语义写进 job summary。
+
+> ⚠ **不要给 `fmt` 加 `--locked`**(本条一度被建议过,现撤回):`cargo fmt` **没有** `--locked` 参数
+> —— `cargo fmt --help` 的选项里只有 `--all` / `--check` / `--package` / `--manifest-path` /
+> `--message-format` 等。`cargo fmt` 不是构建命令、不做依赖解析,`--locked` 对它无意义;
+> 照原建议执行会变成 `cargo fmt --locked --all -- --check`,rustfmt 收到未知参数 → **fmt 门禁直接报错变红**。
+> `--locked` 只对 clippy / test / bench 三步有意义(那三步本来就有)。
 
 **验收**:`ci.yml` 在 GitHub Actions 页面上**至少成功跑过一次**(红绿都算,但必须是真跑)。
 

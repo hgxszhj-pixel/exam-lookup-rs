@@ -8,11 +8,11 @@
 |--------------|-----------|------|
 | `glob:./sources/{*.ts,**/index.ts}` | `inventory::submit!()` 每 source 文件一行 | `inventory = "0.3"` |
 | `SourceID` 模板字面量 | `BankId(String)` / `QuestionId(String)` newtype + `FromStr` | std + 类型系统 |
-| `Time.Test/Realtime/Fast/Default/Common/Slow` | `enum Interval { Test, Realtime(Duration), Fast, Default, Common, Slow }` | std |
+| `Time.Test/Realtime/Fast/Default/Common/Slow` | `enum Interval { Test, Realtime, Fast, Default, Common, Slow }`(档位秒数在 `impl Interval::as_secs`) | std |
 | `defineSource()` 包装 | `pub trait Source { fn load(...) }` | trait,无 async-trait |
 | `SourceResponse.status: success/cache` | `enum CacheStatus { Fresh, Stale, Expired }` | `serde` |
 | `Cache.cache` 持久化 | `cache.rs` + SQLite | `rusqlite` |
-| 调度循环 (`runOnce` / `loop`) | `scheduler.rs::run_loop` async | `tokio` |
+| 调度循环 (`runOnce` / `loop`) | `scheduler.rs::run_loop_for`(阻塞 std 线程循环) | std |
 | 静态 `sources.json` 驱动 UI + 抓取 | `inventory::iter::<&dyn Source>()` 同时供 CLI/GUI/scheduler | `inventory` |
 
 ## 设计取舍
@@ -32,12 +32,16 @@
 `async fn in trait` 在 Rust 1.75+ stable 已可用,选 native:
 
 ```rust
-pub trait Source: Sync {
-    fn load(&self, data_root: &Path) -> Result<Vec<LoadResult>>;
+pub trait Source: Sync + Send + 'static {
+    fn id(&self) -> &'static str;
+    fn display_name(&self) -> &'static str;
+    fn interval(&self) -> Interval;
+    fn load(&self, data_root: &Path) -> Result<LoadOutcome, EngineError>;
 }
 ```
 
-`Source::load` 是**同步**的 — 因为 `exam-engine` 不发网络,只读本地 JSON,无 IO 阻塞。`fetch.rs` 留给后续远程源(R-007 暂不启用)。
+`Source::load` 是**同步**的 — 因为 `exam-engine` 不发网络,只读本地 JSON,无 IO 阻塞。
+仓库里**没有** `fetch.rs`,也没有远程 source —— 网络 IO 的失败处理只落在 cache / scheduler 层(R-007)。
 
 ### 3. FTS5 + trigram vs Tantivy
 
@@ -72,8 +76,8 @@ $ cargo run --bin exam-cli -- sources
 
 1. **`Source::load` 不可副作用**:写 SQLite 是 caller 责任(目前 `IndexBuilder::rebuild` 调),不污染 source 层
 2. **inventory 注册 0 成本**:链接期完成,运行时只读
-3. **CacheStatus::Expired 才触发 `fetch`**:Fresh/Stale 直接返回,scheduler 不打网络
-4. **Scheduler 单源独立 panic**:`tokio::spawn` + `JoinHandle` 隔离,一源挂不影响他源
+3. **CacheStatus::Expired 才触发重跑**:Fresh/Stale 直接返回,scheduler 不重复 load
+4. **Scheduler 单源失败隔离**:逐 source 记一条 issue 后继续跑其它 source;失败的 source 按指数退避(5s → 10s → … → 300s 封顶)后再试
 
 ## 增量扩展示例
 
@@ -84,10 +88,11 @@ $ cargo run --bin exam-cli -- sources
 pub struct DocIndexSource;
 impl Source for DocIndexSource {
     fn id(&self) -> &'static str { "doc_index" }
+    fn display_name(&self) -> &'static str { "文档索引" }
     fn interval(&self) -> Interval { Interval::Slow }
-    fn load(&self, data_root: &Path) -> Result<Vec<LoadResult>> {
+    fn load(&self, data_root: &Path) -> Result<LoadOutcome, EngineError> {
         // 读 docs/*.pdf, *.html
-        // 产出 LoadResult { questions: vec![], cards: vec![], docs: vec![...] }
+        // 产出 LoadOutcome { results: vec![LoadResult { questions: vec![], cards: vec![...] }], issues: vec![] }
     }
 }
 inventory::submit!(SourceEntry { source: &DocIndexSource as &dyn Source });

@@ -183,6 +183,11 @@ fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 
 输出(节选,完整见 §5.3):
 
+> ⚠ **用例名已改名**:下面这份 RED 输出是 2026-11-16 **合并前**的原始捕获,当时「原子写」实现
+> 还在 `wrongbook.rs` 里、用例名带 `write_atomic_` 前缀。2026-11-16 的 code review 整改轮把
+> 两份「原子写」实现合并到 `crates/exam-app/src/atomic_write.rs`,用例名**去掉 `write_atomic_` 前缀**。
+> 现有名字见 §5.2 表(现行真名)。
+
 ```
 ---- wrongbook::tests::write_atomic_replaces_target_instead_of_truncating_in_place stdout ----
 thread '...' panicked at crates/exam-app/src/wrongbook.rs:266:9:
@@ -219,7 +224,7 @@ error: test failed, to rerun pass `-p exam-app --bin exam-app`
 
 | 失败用例 | 对应缺陷 |
 |---|---|
-| `write_atomic_replaces_target_instead_of_truncating_in_place` | 1.1 inode 不变 ⇒ 原地截断 |
+| `replaces_target_instead_of_truncating_in_place`(合并前叫 `write_atomic_replaces_target_instead_of_truncating_in_place`) | 1.1 inode 不变 ⇒ 原地截断 |
 | `export_to_replaces_existing_target_atomically` | 1.3 `export_to` 也是裸 `fs::write` |
 | `corrupt_wrong_book_is_preserved_instead_of_silently_dropped` | 1.2 损坏被静默吞掉 |
 | `write_after_corruption_does_not_destroy_the_preserved_bytes` | 1.3 后续写入破坏唯一一份数据 |
@@ -246,10 +251,10 @@ test result: ok. 150 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; fi
 
 | 用例 | 证明什么 |
 |---|---|
-| `write_atomic_replaces_target_instead_of_truncating_in_place` | 写路径**换目录项**而不是原地截断(原子性的机械前提) |
-| `export_to_replaces_existing_target_atomically` | 导出路径同样是原子替换 |
-| `write_atomic_leaves_no_temp_file_behind` | 失败/成功后不留临时文件 |
-| `write_atomic_creates_missing_parent_directories` | 建父目录的行为没丢 |
+| `replaces_target_instead_of_truncating_in_place`(`crates/exam-app/src/atomic_write.rs:113`) | 写路径**换目录项**而不是原地截断(原子性的机械前提) |
+| `export_to_replaces_existing_target_atomically`(`crates/exam-app/src/wrongbook.rs:500`) | 导出路径同样是原子替换 |
+| `leaves_no_temp_file_behind`(`crates/exam-app/src/atomic_write.rs:98`) | 失败/成功后不留临时文件 |
+| `creates_missing_parent_directories`(`crates/exam-app/src/atomic_write.rs:90`) | 建父目录的行为没丢 |
 | `intact_wrong_book_is_not_treated_as_corrupt` | 完好的文件**不会**被误判损坏、不会多出备份 |
 | `corrupt_wrong_book_is_preserved_instead_of_silently_dropped` | 损坏 → **报告** + 原始字节原样保留 + 原件离开主路径 |
 | `write_after_corruption_does_not_destroy_the_preserved_bytes` | 损坏后再写入,**备份字节不变** |

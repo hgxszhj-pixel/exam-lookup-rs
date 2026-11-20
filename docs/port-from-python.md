@@ -18,7 +18,7 @@
 | `make_cards.py` (造问答卡) | `source/crawl_cards.rs` | Rust 版本直接消费 `crawl/问答*.json` |
 | `make_drill.py` | 不移植 | 训练模式,与 desktop GUI 用例脱节 |
 | `make_collection.py` | 不移植 | 收藏夹,延后 |
-| `ingest_answers.py` | `source/json_banks.rs::LoadResult.answers` | `answers_*.json` 与 banks 合并加载 |
+| `ingest_answers.py` | 不移植(Rust 侧**不加载** `answers_*.json`) | 上游 Python 已把答案合并进 `banks/*.json` 的 `answerKeys`,Rust 直接消费合并后的 banks;`answers_*.json` schema 不同(顶层是 `{<bank>: []}`),`json_banks.rs` 明确跳过 |
 | `parse_baomi_records.py` | 不移植 | 保密题特殊版式,R-007 风险登记 |
 | `parse_comm_safety.py` | 不移植 | 通信安全专项,延后 |
 | `parse_docs_exam.py` | 不移植 | docs/ PDF/HTML parse,延后(R-002) |

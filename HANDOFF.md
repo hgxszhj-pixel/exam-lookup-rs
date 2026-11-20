@@ -3,7 +3,7 @@
 **项目**:Rust + Dioxus 0.7.9 desktop,Python stdlib 题库迁移
 **位置**:`/Users/hgxszhj/develop_software/exam-lookup-rs/`
 **封盘**:v1.0 @ 2026-10-04 (commit cb175ae)
-**当前工作分支**:`blind-spot-hunt-2026-11-16` @ `05dcf3e`(本地,**推不上去** —— 见「CI workflow 推不上去」)
+**当前工作分支**:`audit-2026-11-20` @ `68a2156`(2026-11-20 通读全项目轮的整合分支;本地,**推不上去** —— 见「CI workflow 推不上去」)
 **基线**:`worktree-audit-fix-2026-11-04` @ `f4735c7`(含 CI workflow + 工具链锁 + R-016 审计)
 **数据源**(只读):`/Users/hgxszhj/x_videos-dowloads/exam-lookup/`
 **GitHub**:https://github.com/hgxszhj-pixel/exam-lookup-rs(注意:是 pixel 账号,不是 hgxszhj)
@@ -13,9 +13,9 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **248 passed** (engine 178 + app 60 + cli 10;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ **248 通读全项目轮 +72(2026-11-16)** |
-| Lint | cargo clippy --workspace --all-targets -- -D warnings exit 0(0 errors) |
-| Build | cargo build --workspace exit 0 |
+| Tests | **268 passed** (engine 191 + app 64 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ **268 通读全项目轮 +20(2026-11-20)** |
+| Lint | cargo clippy --workspace --all-targets --locked -- -D warnings exit 0(0 errors) |
+| Build | cargo build --workspace --locked exit 0 |
 | fmt | `cargo fmt --all -- --check` **exit 0**(⚠️ 2026-11-16 之前**提交态跑不过** —— 旧的 28 个脏文件是 rustfmt 重排,本轮已按 T18 一次性 `cargo fmt --all` 落地) |
 | perf 门禁 | `cargo bench --locked -p exam-engine --bench perf` exit 0;阈值 `build_index` **21.0 ms**(2026-11-16 按本机实测锚点重标定,见 R-022) |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |
@@ -383,8 +383,8 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 **P2 —— 结构 / 决策**
 
-6. **文件超 800 行**(`coding-style.md` 的上限):`index.rs` 1830、`state.rs` ~1400、
-   `scheduler.rs` 960、`ui/practice.rs` 829;另有 3 个函数超 50 行。
+6. **文件超 800 行**(`coding-style.md` 的上限,2026-11-20 `wc -l` 实测):`index.rs` 1892、
+   `state.rs` 1371、`scheduler.rs` 1022、`ui/practice.rs` 969;另有 3 个函数超 50 行。
    拆分要同步改 `docs/architecture.md` 的模块边界表 —— **别顺手拆**。
 7. **`state.rs` 职责发散**:Theme / settings / 路径默认值 / DbStatus / watcher / 错误类型 / IO 都在里面。
    候选拆法:`settings.rs` / `watcher.rs` / `errors.rs`。
@@ -405,9 +405,9 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 ## 验收命令
 
 ```bash
-cargo build --workspace
-cargo test --workspace                                    # 248 passed (engine 178 / app 60 + cli 10;0 ignored)
-cargo clippy --workspace --all-targets -- -D warnings    # 0 error
+cargo build --workspace --locked
+cargo test --workspace --locked                          # 268 passed (engine 191 / app 64 + cli 13;0 ignored)
+cargo clippy --workspace --all-targets --locked -- -D warnings    # 0 error
 cargo fmt --all -- --check                               # clean
 cargo run --package exam-engine --example smoke_realdata
 # perf 预算门禁(缩放只许收紧:EXAM_PERF_BUDGET_SCALE 被夹到 ≤1.0)

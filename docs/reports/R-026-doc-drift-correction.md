@@ -66,9 +66,10 @@ bytes 1049806066
 $ # .md 的表格:187 个数据行 + 10 组表头 + 10 组分隔行 = 207 行以 | 开头
 $ grep -c '^|' docs/platform-training-docs.md
 207
-$ # .md 自己的头部就写着:
-$ head -5 docs/platform-training-docs.md | grep 文档
-- 账号:本人(我的学习)——课程 223 门、文档 187 个
+$ # .md 自己的头部就写着(账号行在**第 6 行**,`head -5` 只到标题行):
+$ head -6 docs/platform-training-docs.md | grep 文档
+# 知学云培训文档清单（按专业分组）
+- 账号：本人（我的学习）——课程 223 门、文档 187 个
 ```
 
 **结论**:**187** 是真的(3 个独立来源互相印证:JSON `docs` 数组、MD 表格数据行、MD 自己的头部);

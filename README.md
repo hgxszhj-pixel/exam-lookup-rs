@@ -3,8 +3,9 @@
 把 [`x_videos-dowloads/exam-lookup`](../../x_videos-dowloads/exam-lookup) 的 Python 备考台(题库 + 知识库 + Web UI)用 Rust 重写,借鉴 [`newsnext/newsnow`](https://github.com/newsnext/newsnow) 的引擎设计模式。
 
 > **状态**:Phase Q 完成 + **2026-11-04 审计修复轮**(9 项 P0/P1/P2 修复已落地)+
-> **2026-11-16 通读全项目轮**(T1/T2/T6 + H2/H3/H4 + 一组 LOW 修复)——
-> **248 个 `#[test]`**(engine 178 / app 60 / cli 10;实跑 **248 passed + 0 `#[ignore]`**),
+> **2026-11-16 通读全项目轮**(T1/T2/T6 + H2/H3/H4 + 一组 LOW 修复)+
+> **2026-11-20 通读全项目轮**(property 测试 / 检索分词缺陷 / app 死代码清理 / 检索 bank 过滤 / 三处「本该红却绿」的门禁 / parity 门禁对「整个题库读不出来」失明 + 文档漂移订正)——
+> **268 个 `#[test]`**(engine 191 / app 64 / cli 13;实跑 **268 passed + 0 `#[ignore]`**),
 > clippy 0 error,`cargo fmt --check` 0 error,真实数据 parity 0.00%(1768 题)。
 > 真实数据 E2E:22 banks / 1768 题 / 1278 cards / 0 errors(Python `json_banks` 侧 17 banks / 1768 题)。
 > 详细计划见 `docs/plans/2026-11-13-blind-spot-hunt.md`,深度文档见 [`docs/`](docs/)。
@@ -59,10 +60,10 @@
 ## 开发
 
 ```bash
-# 编译 / 测试 / lint(全部 green)
+# 编译 / 测试 / lint(全部 green;与 CI 门禁一致,全程 --locked)
 cargo build --workspace
-cargo test  --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test  --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 
 # CLI 用法
@@ -112,7 +113,7 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 
 ## 阶段
 
-> 状态列的测试数 = **该阶段结束时的快照**;当前总数见文首状态行(248 个 `#[test]`)。
+> 状态列的测试数 = **该阶段结束时的快照**;当前总数见文首状态行(268 个 `#[test]`)。
 > Phase 编号沿用历史(`B` 编号空缺、`I+++` / `M+` 等带 `+` 后缀),**不重排** —— 重排会让各 R-xxx 报表里的阶段引用失效。
 
 | Phase | 内容 | 状态(阶段结束时) |
@@ -138,13 +139,14 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 | O | watcher.rs `unused_mut` 清理(clippy --all-targets 0 error) | ✅ 127 tests |
 | P | SettingsPage dioxus-ssr 结构化 render test(防 UI 回归) | ✅ 127 → 129 tests |
 | Q | `dump_parity.sh` 实际生成 — 题目级 parity 0.00%(R-015) | ✅ 129 tests |
-| **2026-11-04 审计修复轮** | P0-1 宽容反序列化 / P0-2 parity 分母 / P1-1 `q_fts` 扇出 / P1-2 LIKE ESCAPE / P1-3 watcher 代际隔离 / P1-4 重建移出 UI 线程 / P2-3 DB 迁移路径 / P2-7 cache status 读取时计算 | ✅ **153 tests**(engine 130 / app 23 / cli 0),clippy 0 error |
+| **2026-11-04 审计修复轮** | P0-1 宽容反序列化 / P0-2 parity 分母 / P1-1 `q_fts` 扇出 / P1-2 LIKE ESCAPE / P1-3 watcher 代际隔离 / P1-4 重建移出 UI 线程 / P2-3 DB 迁移路径 / P2-5 文档对齐 / P2-7 cache status 读取时计算 | ✅ **153 tests**(engine 130 / app 23 / cli 0),clippy 0 error |
 | **2026-11-16 通读全项目轮** | T1 parity 门禁能红 / T2 perf 门禁能红 / T6 CLI 集成测试 / H2 rebuild 原子性 / H3 错题本原子写 / H4 watcher 不复活 / 一组 LOW(缓存吞错、间隔失效、TOCTOU、tags 污染、搜索占 UI 线程、练习页固定 20 题) | ✅ **248 个 `#[test]`**(engine 178 / app 60 / cli 10;实跑 248 passed + 0 `#[ignore]`),clippy 0 error,`cargo fmt --check` 0 error |
+| **2026-11-20 通读全项目轮** | T11 property 测试(R-032)/ 检索分词缺陷(R-033)/ app 死代码清理(R-035)/ 检索 bank 过滤(R-038)/ 三处「本该红却绿」的门禁(R-039)/ parity 门禁对「整个题库读不出来」失明(R-042)/ 文档漂移订正(R-041) | ✅ **268 个 `#[test]`**(engine 191 / app 64 / cli 13;实跑 268 passed + 0 `#[ignore]`),clippy 0 error,`cargo fmt --check` 0 error |
 
 ## 报表索引(`docs/reports/`)
 
 > 状态列 = 该报表完成时的快照;当前总数见文首状态行。
-> 报表 ID **无 R-014**(编号空缺,与 Phase B 同理)。
+> 报表 ID **无 R-014 / R-018 / R-020** —— 三个编号**从未存在过**(不复用,见 `docs/agents/issue-tracker.md`)。
 
 | ID | 议题 | 状态 |
 |---|---|---|
@@ -163,6 +165,18 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 | R-013 | Phase I++ 主题色板预览条(5 色块零事件跟随根 data-theme) | ✅ 89/89 tests,clippy clean |
 | R-015 | `dump_parity.sh` 题目级 parity(Python vs Rust dump) | ✅ 0/1768 不一致(0.00%),门禁能变红 |
 | R-016 | 全量代码审计(2026-11-04,P0×2 / P1×4 / P2×11 + 环境 1) | ✅ 10 项建议修复全部落地 → 153 tests |
+| R-017 | parity 门禁自举 —— 把「永远绿」的判据修到**能红** | ✅ 5 种人为破坏全部变红,真实语料仍 0.00% |
+| R-019 | 练习页判题逻辑抽纯函数 + 表驱动测试(2026-11-13) | ✅ 按题型的纯函数 + 47 条表驱动用例 |
+| R-021 | engine 侧 6 项已知未修缺陷钉成能红的测试 | ⚠ **已被 R-027 取代** —— 6 条全转常跑并通过(2 条真修) |
+| R-022 | perf 门禁去假绿灯(缩放只能收紧 + panic 必须算失败) | ✅ 门禁能变红;阈值重标定 21.0 ms |
+| R-023 | `rebuild()` 失败时留下空索引(H2 修复) | ✅ 清空与填充同一事务,失败不留空索引 |
+| R-024 | 错题本落盘:真原子写 + 损坏不静默 | ✅ 原子写 + 损坏留证 |
+| R-025 | app 侧状态硬化(H4 + 一组 LOW) | ✅ 状态硬化 |
+| R-026 | 文档漂移修正:`HANDOFF.md` 与仓库实况对齐(2026-11-16) | ✅ 文档对齐 |
+| R-027 | 引擎卫生:调度器吞错、间隔档位失效、TOCTOU、tags 污染 | ✅ 6 项缺陷全修;R-021 的 6 条钉红全绿 |
+| R-028 | UI 响应性 + 练习页卫生 | ✅ 检索移出 UI 线程 + 练习页题目数可配 |
 | R-COVERAGE | Phase F 80% 覆盖率验收 | ✅ 纯逻辑 ~85%(Phase F 快照) |
-| R-PERF | Phase I 性能基线 + 容忍上限 | ✅ build_index ≤ 35ms / search ≤ 2.5ms |
+| R-PERF | Phase I 性能基线 + 容忍上限 | ✅ build_index ≤ 21ms / search_fts ≤ 2.5ms / search_like ≤ 3.0ms |
 | R-FINAL | v1.0 封盘报告(2026-10-04) | ✅ 封盘,后续见 HANDOFF |
+
+> 2026-11-20 通读全项目轮的新报表(`R-030` 起)见 `docs/reports/` 目录,未并入本表。
