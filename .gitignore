@@ -12,3 +12,7 @@
 
 # oh-my-claudecode 本地状态目录(agent 会话 / checkpoint / HUD 缓存)
 .omc/
+
+# python bytecode cache
+__pycache__/
+*.pyc
