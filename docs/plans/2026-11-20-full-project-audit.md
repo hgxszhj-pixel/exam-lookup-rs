@@ -21,10 +21,11 @@
 
 | 维度 | 本轮开始时 | 本轮结束时 |
 |---|---|---|
-| Tests | 248(engine 178 / app 60 / cli 10) | **268**(engine 191 / app 64 / cli 13) |
+| Tests | 248(engine 178 / app 60 / cli 10) | **272**(engine 195 / app 64 / cli 13) |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` exit 0 | 同 |
 | fmt | `cargo fmt --all -- --check` exit 0 | 同 |
 | perf 门禁 | 6 个 divan 门禁 exit 0 | 同(build_index 补了自证) |
+| parity 门禁 | 题目级 0/1768 | 题目级 0/1768 · **卡片级 0/1278** · **合并答案 0/193** |
 
 ## 2. Ticket 图与最终状态
 
@@ -34,23 +35,24 @@
 |---|---|---|
 | **T11** | 纯函数层 property 测试(`proptest`,dev-dep only):`norm`/`cjk_expand`/`stem_of`/`build_fts_term`/`escape_like`/`is_correct` | R-032 |
 | **T20** | `CLAUDE.md` 按新基线重写(旧版写于旧 `main`:129 tests / SCHEMA_VERSION=2 / 写死 data_root / 未 fmt —— 全部过时) | — |
+| **T21** | 文档漂移第二轮(D-07..D-27):`architecture.md`/`engine-design.md`/`port-from-python.md`/`README.md` 报告索引/`R-021`/`R-024`/`HANDOFF.md` 等 | R-041 |
 | **T22a** | app crate 死代码:`with_conn`、`loading` 标志(只写不读)、6 处 `#[allow(dead_code)]`、无效 import、重复的 `now_secs` | R-035 |
+| **T22b + T23a** | engine 死代码 + 剩余缺陷:`build_with_source`(跳过迁移 ⇒ 旧库 0 题却 Ok)· `parse_options` 等 ~90 行 · `is_cjk` 重复 · E-04 banks 口径 · E-05 `last_rebuild_at` · E-06 溢出 · E-09 `tempdir` · E-10 `.bak` · E-11 死变量 | R-040 |
 | **T23b** | **E-01** `try_stem_exact` 不带 bank 过滤(P1)· **E-02** `search_cards` 无 `src` 过滤(P1) | R-038 |
 | **T24** | **C-03** perf 门禁的 `build_index` bench 补自证(空索引 ⇒ rebuild 变快 ⇒ 门禁刷绿) | R-039 |
 | **T25a** | **C-02** CLI 在「索引 0 题 / source 全炸」时退出码仍是 0(P1) | R-039 |
+| **T25b** | **C-01 [P0]** parity 门禁对「整个题库文件读不出来」完全失明 | R-042 |
+| **T7 + T8 + C-04** | parity 补上卡片语料 / 合并答案 / 顺序维度(卡片 0/1278 · 答案 0/193) | R-043 |
+| **T9** | 检索召回差分基线(960 条查询 · 缺陷 0 · R-033 影响面量到 17.5%) | R-044 |
 | **E-03** | 调度器:缓存写失败 ⇒ source 每个 tick 重载一次,`Interval` 档位被绕过(P1) | R-039 |
 
 ### 2.2 本轮未完成(诚实清单)
 
 | Ticket | 状态 | 原因 |
 |---|---|---|
-| **T7 / T8** | 🔶 **未落地** | parity 卡片/答案差分的实现 agent 在写了一半时被 API 配额 429 中断;工作树里留有半成品(未提交),**未验证未合并** |
-| **T9** | 🔶 **未落地** | 检索召回差分:agent 同样被 429 中断,半成品(`scripts/recall_diff.py`、`crates/exam-engine/tests/`)在 `impl-T9-recall` 工作树里,未验证 |
-| **T21** | 🔶 **未落地** | 文档漂移第二轮(`architecture.md` / `engine-design.md` / `port-from-python.md` / `README.md` 报告索引等 28 条):agent 被 429 中断,半成品在 `impl-T21-docs` 工作树里,未验证 |
-| **T23a** | 🔶 **部分未落地** | E-04(`rebuild().banks` vs `stats().banks`)/ E-05(`last_rebuild_at` 写的是 `unix:<secs>`)/ E-06(`fetched_at=i64::MIN` 溢出)/ E-09(两份手搓 `tempdir`)/ E-10(`.bak` 过滤不可达)/ E-11(死变量)—— agent 被 429 中断,工作树是空的 |
-| **T22b** | ⏸ **未开始** | engine 死代码(`build_with_source` 仅测试用且跳过迁移 → 旧库下 0 题却返回 Ok;`parse_options` 等 ~90 行;`Scheduler::len` 死链;`is_cjk` 重复)—— 需与 T11/T23b 串行(同文件),本轮 T11/T23b 已落地,下轮可做 |
 | **T4c / N1 / N2** | ⏸ **未动** | 上一轮就「未能证伪」的三项(theme `<select>` 缺 `value:`、`shell.rs` 的 `onclick` 里调 hook、错题本「全部清空」无二次确认)—— 按「不修没证伪的东西」留待下轮 |
-| **app 切片审计** | ⏸ **未完成** | 5 个审计分片里,app 那个 agent 被 429 中断且**没有落任何笔记** —— app crate 仍有未审区域 |
+| **app 切片审计** | ⏸ **未完成** | 5 个审计分片里,app 那个 agent 两次都被 429 中断且**没有落任何笔记** —— app crate 仍有未审区域 |
+| **code-review 环节** | ⏸ **未跑** | 工作流第 7 步(在集成分支上跑一次 `code-review`)本轮未执行 |
 
 ### 2.3 阻塞关系
 
@@ -82,44 +84,36 @@ T9 ──▶ 召回基线(可与 R-033 的修复决策合并)
 
 | # | 事项 | 依据 |
 |---|---|---|
-| 1 | **CJK + ASCII 混排查询召回异常**:搜「中文abc」时,真正该命中的题分数 ≈ 0,被排在无关结果之后(实测见 R-033)。修法有两条(索引侧也拆 CJK/ASCII vs 查询侧不拆),都动跨语言契约 | R-033 §2 |
+| 1 | **CJK + ASCII 混排查询召回异常** —— 现在**量化了**:语料里「CJK 与 ASCII 紧邻」的题 **275 / 1571 = 17.5%**;`mixed_token` 族 120 条查询里 **33 条**的期望题根本不在 top-N。修法有两条(索引侧也拆 CJK/ASCII vs 查询侧不拆),都动跨语言契约 | R-033 §2 · R-044 |
 | 2 | **`stem_of` 不幂等**:忠实复刻了 Python 端 `solve.py::stem_of` 的分支逻辑,改它 = 改跨语言契约 | R-033 §1 |
-| 3 | **Dioxus 版本未真正锁死**:`Cargo.toml` 写 caret `0.7.9`,lockfile 实解 `0.7.10`。R-004 记为「决策未落地」 | 上一轮 §8 |
-| 4 | **CI 从未真跑过**:token 缺 `workflow` scope,根因需用户跑 `gh auth refresh -h github.com -s workflow` | 上一轮 §8 |
+| 3 | **`stem_exact` 抢先返回会让 FTS/LIKE 路径不再执行**:检索顺序是 stem_exact → FTS → LIKE,精确命中命中就**直接返回**,后面的路径不再跑。召回差分里 12~29 条查询属于这一类(期望题在语料里,但 Rust 返回了精确命中的那道别的题)。改它 = 改检索语义 | R-044「FTS 遮蔽」节 |
+| 4 | **Dioxus 版本未真正锁死**:`Cargo.toml` 写 caret `0.7.9`,lockfile 实解 `0.7.10`。R-004 记为「决策未落地」 | 上一轮 §8 |
+| 5 | **CI 从未真跑过**:token 缺 `workflow` scope,根因需用户跑 `gh auth refresh -h github.com -s workflow` | 上一轮 §8 |
 
 ### 5.2 需要人工判断的结构性项(上轮已列,本轮未动)
 
 | # | 事项 | 依据 |
 |---|---|---|
-| 5 | `state.rs` 职责发散(一个文件承担 settings / db / wrong_book / watcher / rebuild 锁) | 上轮 code review 结构性项 |
-| 6 | 超大文件 / 超长函数(>800 行 / >50 行) | 上一轮 R-016 |
-| 7 | `ui/ask.rs` 与 `ui/cards.rs` 81% 重复;`fixture_state` / `render_with_state` 在 4 处各抄一遍 | 死代码分片备注项 |
-| 8 | `DbStatusBadge` 与 `DbStatusBanner` 两个近义组件并存 | 死代码分片备注项 |
-| 9 | `Interval` 六档里只有一档在生产里用到 | 死代码分片备注项 |
-| 10 | `search` / `search_cards` 与 `try_like` / `try_like_card` 的「cap + LIKE 编排」重复 | DU-04 |
-| 11 | `SchedulerConfig` 只有一个旋钮、只有一个取值、只有测试在设 | UA-01 |
-| 12 | Rust 的 `PUNCT_CHARS`/`stem_of` 与 `scripts/dump_banks.py` 的同名逻辑是**两语言两份**,已经漂移过一次 | DU-03 |
-| 13 | `EngineError::other(format!(...))` 拍平了约 95 处错误类型,只有 10 处用了 `from_source` | engine 分片备注项 |
-| 14 | 16 个 `pub` 项在 **binary crate** 里,`RebuildError` 从不跨到 UI | DC-09 |
-
-### 5.3 本轮新发现、尚未修
-
-| # | 事项 | 依据 |
-|---|---|---|
-| 15 | **parity 门禁对「整个题库文件解析不了」完全失明(P0)**:两侧共享「坏文件就跳过」的语义 ⇒ 截断一个 bank 文件后(1768→1718 题),门禁仍输出 `✅ parity OK` / rc=0 | C-01 |
-| 16 | **parity 的「题目顺序」维度在配对降级到 `mixed` 时静默失效**,摘要行却照打「0 处不一致」 | C-04 |
-| 17 | `rebuild().banks`=5 与 `stats().banks`=3 在同一个库上不一致 | E-04 |
-| 18 | `meta.last_rebuild_at` 里存的是 `unix:<secs>`(键名与值不符) | E-05 |
-| 19 | `cache.rs` 的 `fetched_at = i64::MIN` 会整数溢出(debug panic / release 永不刷新) | E-06 |
-| 20 | `crawl_cards.rs` 的 3 个 `#[allow(dead_code)]` serde sink + 一个带未读字段的 `RawMeta` | DC-08 |
-| 21 | `json_banks.rs` / `crawl_cards.rs` 各有一份手搓 `tempdir` 模块(`tempfile` 已是 dev-dep) | E-09 |
-| 22 | 两处 `.bak` 跳过规则不可达(扩展名判断先触发) | E-10 |
+| 6 | `state.rs` 职责发散(一个文件承担 settings / db / wrong_book / watcher / rebuild 锁) | 上轮 code review 结构性项 |
+| 7 | 超大文件 / 超长函数(>800 行 / >50 行) | 上一轮 R-016 |
+| 8 | `ui/ask.rs` 与 `ui/cards.rs` 81% 重复;`fixture_state` / `render_with_state` 在 4 处各抄一遍 | 死代码分片备注项 |
+| 9 | `DbStatusBadge` 与 `DbStatusBanner` 两个近义组件并存 | 死代码分片备注项 |
+| 10 | `Interval` 六档里只有一档在生产里用到 | 死代码分片备注项 |
+| 11 | `search` / `search_cards` 与 `try_like` / `try_like_card` 的「cap + LIKE 编排」重复 | DU-04 |
+| 12 | `SchedulerConfig` 只有一个旋钮、只有一个取值、只有测试在设 | UA-01 |
+| 13 | Rust 的 `PUNCT_CHARS`/`stem_of` 与 `scripts/dump_banks.py` 的同名逻辑是**两语言两份**,已经漂移过一次 | DU-03 |
+| 14 | `EngineError::other(format!(...))` 拍平了约 95 处错误类型,只有 10 处用了 `from_source` | engine 分片备注项 |
+| 15 | 16 个 `pub` 项在 **binary crate** 里,`RebuildError` 从不跨到 UI | DC-09 |
+| 16 | `crawl_cards.rs` 的 3 个 `#[allow(dead_code)]` serde sink + 一个带未读字段的 `RawMeta` | DC-08 |
 
 ## 6. 本轮 DoD 达成情况
 
 - [x] 每个落地的 ticket 的验收标准**实跑过**,输出贴进对应 `docs/reports/R-0NN-*.md`
-- [x] 涉及门禁/退出码的改动,**3 条**「能让它红」的用例被实跑证明转红(E-03 / C-02 / C-03;另有 E-01 / E-02 / T11 共 3 条)
-- [x] `cargo test --locked --workspace` 全绿,测试数 248 → 268
-- [x] 新发现的缺陷落成 `docs/reports/` 条目(含复现步骤 + file:line):R-032 / R-033 / R-035 / R-038 / R-039
-- [ ] 集成分支上跑一次 `code-review` —— **未做**(配额 429 中断,见 §2.2 的诚实清单)
+- [x] 涉及门禁/退出码的改动,**9 条**「能让它红」的用例被实跑证明转红
+      (E-01 / E-02 / E-03 / C-01 / C-02 / C-03 / C-04 / T7 卡片 / T8 答案)
+- [x] `cargo test --locked --workspace` 全绿,测试数 248 → **272**
+- [x] parity 门禁从「只比题目」扩到「题目 + 卡片 + 合并答案」,真实语料全绿
+- [x] 新发现的缺陷落成 `docs/reports/` 条目(含复现步骤 + file:line):
+      R-032 / R-033 / R-035 / R-038 / R-039 / R-040 / R-041 / R-042 / R-043 / R-044
+- [ ] 集成分支上跑一次 `code-review` —— **未做**(见 §2.2)
 - [x] §5 清单交付用户审核
