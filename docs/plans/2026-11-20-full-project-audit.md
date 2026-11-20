@@ -47,7 +47,21 @@
 > 审计分片:engine / app / cli+scripts / docs+hygiene / cross-cutting dead-code。
 > 每条发现按「有把握可直接修」与「需人工决策」分流,分流理由见各条目的 **分流** 行。
 
-_(本节在审计子代理回报后填写)_
+#### 文档 / 仓库卫生分片(已审完:28 条,13×P1 + 15×P2)
+
+| Ticket | 内容 | 分流 | 状态 |
+|---|---|---|---|
+| **T20** | `CLAUDE.md` 按新基线重写(旧版写于旧 `main`:129 tests / SCHEMA_VERSION=2 / 写死 data_root / 未 fmt —— 全部过时) | 有把握 | ⏳ 进行中 |
+| **T21** | 文档漂移第二轮:`architecture.md`(perf 35→21、路由 `/learn` 不存在、engine 89→178 tests)、`engine-design.md`(tokio / `run_loop` / `fetch.rs` 全不存在)、`port-from-python.md`(`LoadResult.answers` 字段不存在)、`README.md`(报告索引缺 R-017..R-028、缺 `--locked`)、`R-021`(0 `#[ignore]` 且 2 项已真修,需补 supersede 注)、`R-024`(3 个测试名已改名)、plan `cargo fmt --locked`(该 flag 不存在)、`ci.yml` perf 作业可能永远不会红 | 有把握(除 D-28) | ⏳ 进行中 |
+
+#### 死代码 / 必要性分片(已审完:14 条 + 备注项)
+
+| Ticket | 内容 | 分流 | 状态 |
+|---|---|---|---|
+| **T22a** | app crate 死代码:`with_conn`(无调用)、`loading` 标志(只写不读)、6 处 `#[allow(dead_code)]` 无生产调用者、`app.rs` 无效 import、app 自带一份 `now_secs`(engine 已导出同一份) | 有把握 | ⏳ 进行中 |
+| **T22b** | engine crate 死代码:`build_with_source`(仅测试用的第二条建库路径,复制 8 段 DDL 且跳过迁移)、`parse_options`/`to_bank_options`/`norm_borrowed`(仅测试调用)、`Scheduler::len`→`is_empty` 死链、`is_cjk` 与 `search.rs` 那份逐字节相同 | 有把握 | ⏸ 等 T11 落地后再动(`parse.rs`/`search.rs` 冲突) |
+
+> 死代码分片同时确认:**没有任何依赖是死的** —— `inventory` / `divan` / `notify` / `notify-debouncer-mini` / `rusqlite(bundled)` / `dioxus-ssr` 全部在用。
 
 ### 2.3 阻塞关系
 
