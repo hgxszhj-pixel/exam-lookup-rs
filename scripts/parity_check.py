@@ -82,6 +82,14 @@ QUESTION_FIELDS: Tuple[str, ...] = (
 # 那些不在 Rust 契约里,比了就是假差异(只统计、不判红)。
 BANK_META_FIELDS: Tuple[str, ...] = ("title", "external", "year", "sourceNote")
 
+# 参与比较的卡片字段(T7)—— 与 `exam-cli dump-cards` 的卡片对象字段集一一对应。
+# `sourceNote` 对应 crawl JSON 里的 `_src`(归属说明,**不进 tags**)。
+CARD_FIELDS: Tuple[str, ...] = ("id", "title", "body", "tags", "sourceNote")
+
+# 参与比较的答案字段(T8)—— 只比答案,不比题干:
+# `answers` 模式问的是「上游合并出来的答案对不对」,不是「题库整体对不对」。
+ANSWER_FIELDS: Tuple[str, ...] = ("answerKeys", "answerText")
+
 # 输出里各类差异样本最多留几条
 SAMPLES_MAX = 20
 META_SAMPLES_MAX = 10
@@ -181,6 +189,8 @@ def _norm_question(q: Dict[str, Any], bank_key: str, index: int) -> Dict[str, An
         "srcBank": field("srcBank"),
         # 私有字段:显式 id(配对用),不参与字段比较
         "__explicit_id__": explicit_id,
+        # 私有字段:这道题是否被 `answers_*.json` 的合并覆盖过(T8 用来圈定比较范围)
+        "__answer_merged__": bool(raw.get("answerMerged")),
     }
     return norm
 
@@ -328,14 +338,37 @@ def _check_order(
     bank: str,
     py_qs: List[Dict[str, Any]],
     ru_qs: List[Dict[str, Any]],
+    mode: str,
 ) -> Tuple[int, List[str]]:
     """单独比题目顺序。
 
     按 id 配对之后,「两题对调」在字段层面完全看不出来(每道题的内容都还在自己
     那个 id 上),但对试卷来说顺序就是题号 —— 必须单列出来判。
+
+    C-04(2026-11-20):旧实现**只在 mode=="id" 时才跑**这个检查。配对一旦降级
+    (mode="mixed",部分题没 id),检查整个不跑,而汇总行仍然无条件打印
+    「题目顺序: 0 处不一致」—— 「0 处不一致」真实含义是「没检查」。
+    审计复现:两侧各有一个无 id 的题 + Rust 侧把两道有 id 的题对调 ⇒
+    门禁打印「题目顺序: 0 处不一致」并 rc=0;同样的对调在 id 齐备时是红的。
+
+    现在**任何模式下都跑**:
+      - mode="id" / "mixed":比归一化后的 id 序列。`_norm_question` 给无 id 的题
+        兜一个位置性 id(`<bank>-<序号>`),有 id 的题用自己的 id ——
+        所以「两道有 id 的题对调」在 mixed 模式下**照样能看出来**
+        (它们在序列里换了位置)。
+      - mode="positional":两侧都没有 id ⇒ 位置性 id 序列恒等,比它等于没比。
+        退化成**按位置比题干**:题干序列不同 ⇒ 顺序确实变了;
+        题干序列相同 ⇒ 顺序没变(题干不同的两道题对调,字段比较那边已经判红)。
     """
-    py_seq = [q["id"] for q in py_qs]
-    ru_seq = [q["id"] for q in ru_qs]
+    if mode == "positional":
+        # 位置性 id 恒等 ⇒ 换成题干序列当身份。
+        py_seq = [q.get("question") for q in py_qs]
+        ru_seq = [q.get("question") for q in ru_qs]
+        what = "题干"
+    else:
+        py_seq = [q["id"] for q in py_qs]
+        ru_seq = [q["id"] for q in ru_qs]
+        what = "id"
     diff_pos = [
         i
         for i in range(max(len(py_seq), len(ru_seq)))
@@ -349,7 +382,7 @@ def _check_order(
     ru_id = ru_seq[i] if i < len(ru_seq) else None
     return len(diff_pos), [
         f"{source}/{bank}: {len(diff_pos)} 处题目顺序不一致"
-        f"(首个在位置 {i}: python id={py_id}, rust id={ru_id})"
+        f"(首个在位置 {i}: python {what}={py_id!r}, rust {what}={ru_id!r})"
     ]
 
 
@@ -364,6 +397,9 @@ def _compare_bank(
         "total": 0,
         "mismatched": 0,
         "order_mismatched": 0,
+        "order_checked": 0,
+        "order_degraded": 0,
+        "order_not_applicable": 0,
         "meta_total": 0,
         "meta_mismatched": 0,
         "samples": [],
@@ -386,12 +422,22 @@ def _compare_bank(
             res["meta_samples"].append(f"{source}/{bank}: meta 字段不同 → {mdiff}")
 
     pairs, mode = _pair_questions(py_b["questions"], ru_b["questions"])
-    if not single_side and mode != "id":
-        res["notes"].append(f"{source}/{bank}: {_PAIR_MODE_NOTE[mode]}")
-    if mode == "id":
+    if not single_side:
+        if mode != "id":
+            res["notes"].append(f"{source}/{bank}: {_PAIR_MODE_NOTE[mode]}")
+        # C-04:顺序维度**任何配对模式下都要跑**。
+        # 旧实现只在 mode=="id" 时跑 ⇒ 配对一降级这个维度就静默消失,
+        # 而汇总行照旧打印「0 处不一致」(那个 0 的真实含义是「没检查」)。
         res["order_mismatched"], res["order_samples"] = _check_order(
-            source, bank, py_b["questions"], ru_b["questions"]
+            source, bank, py_b["questions"], ru_b["questions"], mode
         )
+        res["order_checked"] = 1
+        if mode != "id":
+            res["order_degraded"] = 1
+    else:
+        # 单侧独有的 bank 没有「两侧顺序」可比 —— 顺序维度**不适用**,
+        # 由「单侧独有 bank」那个维度负责报,不算「未检查」。
+        res["order_not_applicable"] = 1
 
     for label, a, b in pairs:
         res["total"] += 1
@@ -418,6 +464,9 @@ def compare(py: Dict[str, Any], rust: Dict[str, Any]) -> Dict[str, Any]:
         "total": 0,
         "mismatched": 0,
         "order_mismatched": 0,
+        "order_checked": 0,
+        "order_degraded": 0,
+        "order_not_applicable": 0,
         "meta_total": 0,
         "meta_mismatched": 0,
         "samples": [],
@@ -431,7 +480,16 @@ def compare(py: Dict[str, Any], rust: Dict[str, Any]) -> Dict[str, Any]:
         ru_banks = ru_c.get(source, {})
         for bank in sorted(set(py_banks) | set(ru_banks)):
             r = _compare_bank(source, bank, py_banks.get(bank), ru_banks.get(bank))
-            for key in ("total", "mismatched", "order_mismatched", "meta_total", "meta_mismatched"):
+            for key in (
+                "total",
+                "mismatched",
+                "order_mismatched",
+                "order_checked",
+                "order_degraded",
+                "order_not_applicable",
+                "meta_total",
+                "meta_mismatched",
+            ):
                 agg[key] += r[key]
             for key, cap in (
                 ("samples", SAMPLES_MAX),
@@ -471,6 +529,231 @@ def compare(py: Dict[str, Any], rust: Dict[str, Any]) -> Dict[str, Any]:
     out["total_questions_problems"] = tq_problems
     out["total_questions"] = {"python": py_tq, "rust": ru_tq}
     return out
+
+
+# ================ cards 模式(T7)================
+
+
+def _norm_card(card: Any) -> Dict[str, Any]:
+    """把一张卡片归一化成可比较的 dict。
+
+    字段集与 `exam-cli dump-cards` 一一对应:id / title / body / tags / sourceNote。
+    """
+    raw: Dict[str, Any] = card if isinstance(card, dict) else {}
+
+    def text(name: str) -> str:
+        value = raw.get(name)
+        return value if isinstance(value, str) else ""
+
+    note = raw.get("sourceNote")
+    tags = raw.get("tags")
+    return {
+        "id": text("id"),
+        "title": text("title"),
+        "body": text("body"),
+        "tags": [str(t) for t in tags] if isinstance(tags, list) else [],
+        "sourceNote": note if isinstance(note, str) else None,
+    }
+
+
+def _collect_cards(dump: Dict[str, Any]) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
+    """{source: {bank: [归一化后的卡片]}}"""
+    out: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    for source, banks in dump.items():
+        if source == "_meta" or not isinstance(banks, dict):
+            continue
+        src_out: Dict[str, List[Dict[str, Any]]] = {}
+        for bank, val in banks.items():
+            if not isinstance(val, dict):
+                continue
+            cards = val.get("cards")
+            src_out[_bank_key(bank)] = [
+                _norm_card(c) for c in (cards if isinstance(cards, list) else [])
+            ]
+        out[source] = src_out
+    return out
+
+
+def _count_cards(dump: Dict[str, Any]) -> int:
+    """dump 里实际存在的卡片数(核对 `_meta.total_cards`)。"""
+    n = 0
+    for source, banks in dump.items():
+        if source == "_meta" or not isinstance(banks, dict):
+            continue
+        for val in banks.values():
+            if isinstance(val, dict) and isinstance(val.get("cards"), list):
+                n += len(val["cards"])
+    return n
+
+
+def _meta_int(dump: Dict[str, Any], key: str) -> Optional[int]:
+    meta = dump.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    value = meta.get(key)
+    return value if isinstance(value, int) else None
+
+
+def compare_cards(py: Dict[str, Any], ru: Dict[str, Any]) -> Dict[str, Any]:
+    """卡片级比较 → 统计 + 差异样本。
+
+    卡片按 **id 配对**(卡片的身份就是它的 id),并单列结构性差异:
+    单侧独有的 bank / `_meta.total_cards` 不一致 —— 这两个一旦漂移,
+    哪怕卡片字段 100% 相同也判红(不然「整段卡片丢失」会被 0.00% 吞掉)。
+    """
+    py_c = _collect_cards(py)
+    ru_c = _collect_cards(ru)
+
+    total = 0
+    mismatched = 0
+    samples: List[str] = []
+    structural: List[str] = []
+
+    for source in sorted(set(py_c) | set(ru_c)):
+        py_banks = py_c.get(source, {})
+        ru_banks = ru_c.get(source, {})
+        for bank in sorted(set(py_banks) | set(ru_banks)):
+            py_cards = py_banks.get(bank)
+            ru_cards = ru_banks.get(bank)
+            if py_cards is None or ru_cards is None:
+                missing_from = "python" if ru_cards is not None else "rust"
+                side = py_cards if py_cards is not None else ru_cards or []
+                total += len(side)
+                mismatched += len(side)
+                samples.append(
+                    f"{source}/{bank}(缺于 {missing_from}): {len(side)} 张卡片单侧缺失"
+                )
+                continue
+            py_by_id: Dict[str, List[Dict[str, Any]]] = {}
+            ru_by_id: Dict[str, List[Dict[str, Any]]] = {}
+            for c in py_cards:
+                py_by_id.setdefault(c["id"], []).append(c)
+            for c in ru_cards:
+                ru_by_id.setdefault(c["id"], []).append(c)
+            for cid in sorted(set(py_by_id) | set(ru_by_id)):
+                pa = py_by_id.get(cid, [])
+                rb = ru_by_id.get(cid, [])
+                for k in range(max(len(pa), len(rb))):
+                    a = pa[k] if k < len(pa) else None
+                    b = rb[k] if k < len(rb) else None
+                    total += 1
+                    if a is None or b is None:
+                        mismatched += 1
+                        samples.append(f"{source}/{bank}(id={cid}): 卡片单侧缺失")
+                        continue
+                    diff = _diff_fields(a, b, CARD_FIELDS)
+                    if diff:
+                        mismatched += 1
+                        samples.append(f"{source}/{bank}(id={cid}): 字段不同 → {diff}")
+
+    py_tc = _meta_int(py, "total_cards")
+    ru_tc = _meta_int(ru, "total_cards")
+    if py_tc is None and ru_tc is not None:
+        structural.append("python 侧缺 _meta.total_cards")
+    elif ru_tc is None and py_tc is not None:
+        structural.append("rust 侧缺 _meta.total_cards")
+    elif py_tc is not None and ru_tc is not None and py_tc != ru_tc:
+        structural.append(f"_meta.total_cards 不一致(python={py_tc}, rust={ru_tc})")
+    for side, dump, declared in (("python", py, py_tc), ("rust", ru, ru_tc)):
+        if declared is None:
+            continue
+        actual = _count_cards(dump)
+        if actual != declared:
+            structural.append(
+                f"{side} 侧 _meta.total_cards={declared} 与实际卡数 {actual} 不符"
+            )
+
+    pct = (mismatched * 100.0 / total) if total else 0.0
+    return {
+        "total": total,
+        "mismatched": mismatched,
+        "pct": pct,
+        "samples": samples[:SAMPLES_MAX],
+        "structural": structural,
+        "total_cards": {"python": py_tc, "rust": ru_tc},
+    }
+
+
+# ================ answers 模式(T8)================
+
+
+def compare_answers(py: Dict[str, Any], ru: Dict[str, Any]) -> Dict[str, Any]:
+    """合并答案级比较 → 统计 + 差异样本。
+
+    python 侧是**从 `answers_*.json` 重新合并**出来的结果,rust 侧是
+    **banks/ 里烘好的**(上游合并的产物)。两条独立推导路径对得上,
+    才说明上游合并没跑偏;将来上游重跑一次合并,这里立刻能看出来。
+
+    比较范围 = python 侧被合并覆盖过的题(`answerMerged` 标记)。
+    没被 answers 文件覆盖的题不在范围内 —— 拿它们凑分母只会把
+    「有意义的 193 道题」稀释成「1768 道题里的 0.06%」。
+    """
+    py_c = _collect(py)
+    ru_c = _collect(ru)
+
+    total = 0
+    mismatched = 0
+    samples: List[str] = []
+    structural: List[str] = []
+
+    for source in sorted(set(py_c) | set(ru_c)):
+        py_banks = py_c.get(source, {})
+        ru_banks = ru_c.get(source, {})
+        for bank in sorted(set(py_banks) | set(ru_banks)):
+            py_b = py_banks.get(bank)
+            ru_b = ru_banks.get(bank)
+            if py_b is None:
+                continue
+            merged = [q for q in py_b["questions"] if q.get("__answer_merged__")]
+            if not merged:
+                continue
+            ru_by_id: Dict[str, List[Dict[str, Any]]] = {}
+            for q in (ru_b["questions"] if ru_b else []):
+                ru_by_id.setdefault(q["id"], []).append(q)
+            for q in merged:
+                total += 1
+                cands = ru_by_id.get(q["id"]) or []
+                if not cands:
+                    mismatched += 1
+                    samples.append(
+                        f"{source}/{bank}(id={q['id']}): 合并后的答案在 rust 侧不存在"
+                    )
+                    continue
+                diff = _diff_fields(q, cands[0], ANSWER_FIELDS)
+                if diff:
+                    mismatched += 1
+                    samples.append(
+                        f"{source}/{bank}(id={q['id']}): 合并答案不同 → {diff}"
+                    )
+
+    # python 侧自洽:声明的合并题数 == dump 里实际被合并的题数。
+    py_am = _meta_int(py, "answers_merged")
+    if py_am is None:
+        structural.append(
+            "python 侧缺 _meta.answers_merged —— dump 不是用 `--with-answers` 生成的"
+        )
+    else:
+        actual = sum(
+            1
+            for banks in py_c.values()
+            for bank in banks.values()
+            for q in bank["questions"]
+            if q.get("__answer_merged__")
+        )
+        if actual != py_am:
+            structural.append(
+                f"python 侧 _meta.answers_merged={py_am} 与实际被合并题数 {actual} 不符"
+            )
+
+    pct = (mismatched * 100.0 / total) if total else 0.0
+    return {
+        "total": total,
+        "mismatched": mismatched,
+        "pct": pct,
+        "samples": samples[:SAMPLES_MAX],
+        "structural": structural,
+        "total_cards": {},
+    }
 
 
 def _make_synthetic(n_banks: int = 2, n_q: int = 50) -> Dict[str, Any]:
@@ -538,6 +821,107 @@ def _mutate(dump: Dict[str, Any], fraction: float) -> Dict[str, Any]:
     return out
 
 
+# ================ 合成样本:配对降级 / 卡片 / 合并答案 ================
+
+
+def _make_mixed_pairing_dump() -> Dict[str, Any]:
+    """两侧都带一道**无 id** 的题 ⇒ 配对降级到 mode="mixed"。
+
+    这是 C-04 的复现装置:无 id 的题让 `_pair_questions` 走 "mixed" 分支,
+    而旧实现在这个分支**整个跳过顺序检查** ⇒ 「两道有 id 的题对调」看不出来。
+    """
+    bank = {
+        "meta": {"title": "mixed", "external": False, "year": None, "sourceNote": None},
+        "questions": [
+            {
+                "id": "A",
+                "question": "题干 A",
+                "options": [],
+                "answerKeys": ["A"],
+                "answerText": "甲",
+            },
+            {"question": "题干 B"},  # **无 id** —— 两侧都有 ⇒ 配对降级
+            {
+                "id": "C",
+                "question": "题干 C",
+                "options": [],
+                "answerKeys": ["C"],
+                "answerText": "丙",
+            },
+        ],
+    }
+    return {
+        "json_banks": {"mixed.json": bank},
+        "_meta": {"total_questions": 3, "schema": "v1"},
+    }
+
+
+def _make_synthetic_cards(n_banks: int = 2, n_c: int = 20) -> Dict[str, Any]:
+    """合成卡片 dump(两侧同形:bank key 用 stem,不带 `.json` 后缀)。"""
+    banks: Dict[str, Any] = {}
+    total = 0
+    for b in range(n_banks):
+        cards = []
+        for i in range(n_c):
+            cards.append({
+                "id": f"cb{b}-{i}",
+                "title": f"问 {b}-{i}",
+                "body": f"答 {b}-{i}",
+                "tags": ["章节", "书名"],
+                # 一半带 sourceNote、一半不带 → 覆盖 null / 非 null 两种形态
+                "sourceNote": "语料库" if i % 2 == 0 else None,
+            })
+        banks[f"bank{b}"] = {"cards": cards}
+        total += n_c
+    return {"crawl_cards": banks, "_meta": {"total_cards": total, "schema": "cards-v1"}}
+
+
+def _mutate_cards(dump: Dict[str, Any]) -> Dict[str, Any]:
+    """改坏一张卡片的 title(cards 模式的红用例)。"""
+    out = copy.deepcopy(dump)
+    bank = sorted(out["crawl_cards"])[0]
+    out["crawl_cards"][bank]["cards"][0]["title"] = "改坏了"
+    return out
+
+
+def _make_synthetic_answers(n_q: int = 20) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """合成「合并答案」样本:(python 侧带 answerMerged 标记,rust 侧不带)。
+
+    rust 侧是 banks/ 里烘好的答案;python 侧是重新合并出来的 —— 两边字段一样,
+    只有 python 侧多一个 `answerMerged` 标记(用来圈定比较范围)。
+    """
+    py_questions = []
+    ru_questions = []
+    for i in range(n_q):
+        base = {
+            "id": f"ans-{i}",
+            "question": f"题干 {i}",
+            "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
+            "answerKeys": ["A"],
+            "answerText": "甲",
+        }
+        py_questions.append(dict(base, answerMerged=True))
+        ru_questions.append(dict(base))
+    py = {
+        "json_banks": {"docs-demo.json": {"meta": {"title": "demo"}, "questions": py_questions}},
+        "_meta": {"total_questions": n_q, "answers_merged": n_q, "schema": "v1"},
+    }
+    ru = {
+        "json_banks": {"docs-demo": {"meta": {"title": "demo"}, "questions": ru_questions}},
+        "_meta": {"total_questions": n_q, "schema": "v1"},
+    }
+    return py, ru
+
+
+def _mutate_answers(dump: Dict[str, Any]) -> Dict[str, Any]:
+    """改坏一道题的合并答案(answers 模式的红用例)。"""
+    out = copy.deepcopy(dump)
+    bank = sorted(out["json_banks"])[0]
+    out["json_banks"][bank]["questions"][0]["answerKeys"] = ["B"]
+    out["json_banks"][bank]["questions"][0]["answerText"] = "乙"
+    return out
+
+
 def _red_cases(
     py: Dict[str, Any], ru: Dict[str, Any]
 ) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
@@ -592,6 +976,9 @@ def gate_passes(res: Dict[str, Any], threshold: float) -> bool:
     分母为 0 一律判红(否则又是一道永远绿的空门禁);题目差异率超阈值 → 判红;
     题目顺序不一致 / bank meta 漂移 / total_questions 不一致 → 判红
     (这些是结构性差异,不适用「按题目数摊薄的百分比」阈值)。
+
+    C-04:顺序维度**一个 bank 都没核对过** ⇒ 这个维度不可测 ⇒ 判红。
+    「不可测」不等于「没问题」——把没量过的东西报成 0 就是说谎(H2)。
     """
     if res["total"] == 0:
         return False
@@ -603,10 +990,16 @@ def gate_passes(res: Dict[str, Any], threshold: float) -> bool:
         return False
     if res.get("total_questions_problems"):
         return False
+    if "order_checked" in res and res["order_checked"] == 0:
+        return False
+    if res.get("structural"):
+        return False
     return True
 
 
-def _run_cli(py_path: str, ru_path: str, threshold: str = "0") -> subprocess.CompletedProcess:
+def _run_cli(
+    py_path: str, ru_path: str, threshold: str = "0", mode: str = "questions"
+) -> subprocess.CompletedProcess:
     """真的跑一次命令行(同一个脚本、同一个入口)→ 拿真实退出码。"""
     return subprocess.run(
         [
@@ -614,6 +1007,8 @@ def _run_cli(py_path: str, ru_path: str, threshold: str = "0") -> subprocess.Com
             os.path.abspath(__file__),
             py_path,
             ru_path,
+            "--mode",
+            mode,
             "--threshold",
             threshold,
         ],
@@ -709,14 +1104,168 @@ def self_test() -> int:
                 f"CLI rc={proc.returncode} ≠ 0 ✓  ({tail[-1] if tail else ''})"
             )
 
+    # ---- C-04:配对降级时,顺序维度不许「装没看见」 ----
+    with tempfile.TemporaryDirectory(prefix="parity-selftest-order-") as tmp:
+        mixed_py = _make_mixed_pairing_dump()
+        mixed_ru = _as_rust_shape(mixed_py)
+
+        # 一致样本(两侧都有无 id 的题)→ 必须绿。
+        same_py = os.path.join(tmp, "mixed_same.py.json")
+        same_ru = os.path.join(tmp, "mixed_same.ru.json")
+        for path, dump in ((same_py, mixed_py), (same_ru, mixed_ru)):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dump, f, ensure_ascii=False)
+        proc = _run_cli(same_py, same_ru, "0")
+        assert proc.returncode == 0, (
+            f"配对降级下的一致样本必须 rc=0,实际 {proc.returncode}\n"
+            f"{proc.stdout}\n{proc.stderr}"
+        )
+        assert "配对降级" in proc.stdout, (
+            f"降级必须在输出里说明:\n{proc.stdout}"
+        )
+        print("[self-test] 配对降级(mixed)的一致样本 CLI: rc=0 = 0 ✓")
+
+        # Rust 侧把两道**有 id** 的题对调 → 旧门禁在这里是绿的
+        # (顺序检查压根没跑,汇总行还打印「0 处不一致」)→ 新门禁必须红。
+        swapped = copy.deepcopy(mixed_ru)
+        qs = swapped["json_banks"]["mixed"]["questions"]
+        qs[0], qs[2] = qs[2], qs[0]
+        swap_py = os.path.join(tmp, "mixed_swap.py.json")
+        swap_ru = os.path.join(tmp, "mixed_swap.ru.json")
+        for path, dump in ((swap_py, mixed_py), (swap_ru, swapped)):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dump, f, ensure_ascii=False)
+        res = compare(mixed_py, swapped)
+        assert res["mismatched"] == 0, (
+            f"这个 fixture 的字段层应完全一致(靠顺序维度抓): {res}"
+        )
+        proc = _run_cli(swap_py, swap_ru, "0")
+        assert proc.returncode != 0, (
+            "配对降级下的「两题对调」必须让门禁变红 —— "
+            f"顺序维度被静默跳过了(rc={proc.returncode})\n{proc.stdout}\n{proc.stderr}"
+        )
+        assert "顺序不一致" in (proc.stdout + proc.stderr), (
+            f"红因应是顺序不一致:\n{proc.stdout}\n{proc.stderr}"
+        )
+        print(
+            f"[self-test] 变异「配对降级(mixed)+两题对调」: 顺序不一致 "
+            f"{res['order_mismatched']} 处 → CLI rc={proc.returncode} ≠ 0 ✓"
+        )
+
+        # 一个 bank 都没两侧都有 ⇒ 顺序维度**不可测** ⇒ 必须判红,
+        # 而且汇总行不许打印「0 处不一致」,要说「未检查(配对降级)」。
+        lonely_py = {
+            "json_banks": {"only.json": {"meta": {}, "questions": [
+                {"id": "Z", "question": "只有 python 侧有这道题"},
+            ]}},
+            "_meta": {"total_questions": 1, "schema": "v1"},
+        }
+        lonely_ru = {"json_banks": {}, "_meta": {"total_questions": 0, "schema": "v1"}}
+        lonely_py_path = os.path.join(tmp, "lonely.py.json")
+        lonely_ru_path = os.path.join(tmp, "lonely.ru.json")
+        for path, dump in ((lonely_py_path, lonely_py), (lonely_ru_path, lonely_ru)):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dump, f, ensure_ascii=False)
+        proc = _run_cli(lonely_py_path, lonely_ru_path, "0")
+        assert proc.returncode != 0, "顺序维度不可测时必须判红"
+        assert "题目顺序: 未检查(配对降级)" in proc.stdout, (
+            f"顺序维度没跑就不许打印「0 处不一致」:\n{proc.stdout}"
+        )
+        print("[self-test] 顺序维度不可测: 汇总行打印「未检查(配对降级)」→ 判红 ✓")
+
+    # ---- T7:cards 模式必须能红 ----
+    with tempfile.TemporaryDirectory(prefix="parity-selftest-cards-") as tmp:
+        cards_same = _make_synthetic_cards()
+        cases_cards = [
+            ("cards 一致样本", cards_same, copy.deepcopy(cards_same), False),
+            ("cards 改坏一张卡片的 title", cards_same, _mutate_cards(cards_same), True),
+        ]
+        for name, py_dump, ru_dump, must_red in cases_cards:
+            py_path = os.path.join(tmp, name.replace(" ", "_") + ".py.json")
+            ru_path = os.path.join(tmp, name.replace(" ", "_") + ".ru.json")
+            for path, dump in ((py_path, py_dump), (ru_path, ru_dump)):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(dump, f, ensure_ascii=False)
+            proc = _run_cli(py_path, ru_path, "0", mode="cards")
+            if must_red:
+                assert proc.returncode != 0, (
+                    f"变异用例「{name}」没能让门禁变红(rc={proc.returncode})\n"
+                    f"{proc.stdout}\n{proc.stderr}"
+                )
+            else:
+                assert proc.returncode == 0, (
+                    f"{name} 必须 rc=0,实际 {proc.returncode}\n{proc.stdout}\n{proc.stderr}"
+                )
+            tail = (proc.stdout + proc.stderr).strip().splitlines()
+            print(
+                f"[self-test] {name}: CLI rc={proc.returncode} "
+                f"{'≠ 0 ✓' if must_red else '= 0 ✓'}  ({tail[-1] if tail else ''})"
+            )
+
+    # ---- T8:answers 模式必须能红 ----
+    with tempfile.TemporaryDirectory(prefix="parity-selftest-answers-") as tmp:
+        ans_py, ans_ru = _make_synthetic_answers()
+        cases_answers = [
+            ("answers 一致样本", ans_py, copy.deepcopy(ans_ru), False),
+            ("answers 改坏一道题的合并答案", ans_py, _mutate_answers(ans_ru), True),
+        ]
+        for name, py_dump, ru_dump, must_red in cases_answers:
+            py_path = os.path.join(tmp, name.replace(" ", "_") + ".py.json")
+            ru_path = os.path.join(tmp, name.replace(" ", "_") + ".ru.json")
+            for path, dump in ((py_path, py_dump), (ru_path, ru_dump)):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(dump, f, ensure_ascii=False)
+            proc = _run_cli(py_path, ru_path, "0", mode="answers")
+            if must_red:
+                assert proc.returncode != 0, (
+                    f"变异用例「{name}」没能让门禁变红(rc={proc.returncode})\n"
+                    f"{proc.stdout}\n{proc.stderr}"
+                )
+            else:
+                assert proc.returncode == 0, (
+                    f"{name} 必须 rc=0,实际 {proc.returncode}\n{proc.stdout}\n{proc.stderr}"
+                )
+            tail = (proc.stdout + proc.stderr).strip().splitlines()
+            print(
+                f"[self-test] {name}: CLI rc={proc.returncode} "
+                f"{'≠ 0 ✓' if must_red else '= 0 ✓'}  ({tail[-1] if tail else ''})"
+            )
+
     print("[self-test] OK — 门禁能区分一致(绿) / 有差异(红)")
     return 0
 
 
+def _print_order_line(res: Dict[str, Any]) -> None:
+    """打印「题目顺序」这一行。
+
+    C-04:这一行以前**无条件**打印「N 处不一致」,而 N=0 有时真实含义是
+    「压根没检查」(配对降级时顺序检查整个不跑)。
+    现在:
+      - 核对过 → 打印真实计数(降级核对的 bank 数也一并说明);
+      - 一个 bank 都没核对过 → 打印「未检查(配对降级)」——
+        **不能把「没检查」读成「检查过且没问题」**。
+    """
+    checked = res.get("order_checked", 0)
+    if checked == 0:
+        print("  题目顺序: 未检查(配对降级)")
+        return
+    degraded = res.get("order_degraded", 0)
+    line = f"  题目顺序: {res['order_mismatched']} 处不一致"
+    if degraded:
+        line += f"(其中 {degraded} 个 bank 按降级口径核对)"
+    print(line)
+
+
 def main(argv: List[str]) -> int:
-    ap = argparse.ArgumentParser(description="题目级 dump parity 门禁")
+    ap = argparse.ArgumentParser(description="dump parity 门禁(题目 / 卡片 / 合并答案)")
     ap.add_argument("py_dump", nargs="?", help="Python 侧 dump JSON")
     ap.add_argument("rust_dump", nargs="?", help="Rust 侧 dump JSON")
+    ap.add_argument(
+        "--mode",
+        choices=("questions", "cards", "answers"),
+        default="questions",
+        help="比较哪个维度:questions=题目 / cards=卡片(T7) / answers=合并后的答案(T8)",
+    )
     ap.add_argument(
         "--threshold", type=float, default=0.0,
         help="允许的题目差异率 %% (默认 0 = 精确一致;两侧读同一份语料,parity 就该是精确的)",
@@ -742,50 +1291,102 @@ def main(argv: List[str]) -> int:
         print(f"dump 不是合法 JSON: {e}", file=sys.stderr)
         return 2
 
-    res = compare(py, rust)
-    tq = res["total_questions"]
-    print(
-        f"题目级 parity: {res['mismatched']} / {res['total']} 题不一致 "
-        f"({res['pct']:.2f}%,阈值 {args.threshold:.2f}%)"
-    )
-    print(
-        f"  分母 = 参与比较的题目对数(python {_count_questions(py)} 题 / "
-        f"rust {_count_questions(rust)} 题)"
-    )
-    print(
-        f"  bank meta: {res['meta_mismatched']} / {res['meta_total']} 个 bank 不一致"
-        f"(比对字段 {'/'.join(BANK_META_FIELDS)})"
-    )
-    print(f"  题目顺序: {res['order_mismatched']} 处不一致")
-    tq_problems = res["total_questions_problems"]
-    if tq_problems:
-        print(f"  _meta.total_questions: ❌ {'; '.join(tq_problems)}")
-    else:
-        print(f"  _meta.total_questions: python={tq['python']}, rust={tq['rust']} ✓")
-    for note in res["notes"]:
-        print(f"  ! 配对降级: {note}")
-    if res["banks_only_one_side"]:
-        print(
-            f"  ! 单侧独有 bank {len(res['banks_only_one_side'])} 个"
-            f"(不计入题目级分母,cards 覆盖见 T7):"
-        )
-        for note in res["banks_only_one_side"]:
-            print(f"    - {note}")
-    for key in ("samples", "order_samples", "meta_samples"):
-        for s in res[key]:
-            print(f"  - {s}")
-
     reasons: List[str] = []
-    if res["total"] == 0:
-        reasons.append("分母为 0 —— 没有可比较的题目,门禁无法判定")
-    if res["pct"] > args.threshold:
-        reasons.append(f"题目差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
-    if res["order_mismatched"] > 0:
-        reasons.append(f"{res['order_mismatched']} 处题目顺序不一致")
-    if res["meta_mismatched"] > 0:
-        reasons.append(f"{res['meta_mismatched']} 个 bank 的 meta 不一致")
-    if tq_problems:
-        reasons.extend(tq_problems)
+
+    if args.mode == "questions":
+        res = compare(py, rust)
+        tq = res["total_questions"]
+        print(
+            f"题目级 parity: {res['mismatched']} / {res['total']} 题不一致 "
+            f"({res['pct']:.2f}%,阈值 {args.threshold:.2f}%)"
+        )
+        print(
+            f"  分母 = 参与比较的题目对数(python {_count_questions(py)} 题 / "
+            f"rust {_count_questions(rust)} 题)"
+        )
+        print(
+            f"  bank meta: {res['meta_mismatched']} / {res['meta_total']} 个 bank 不一致"
+            f"(比对字段 {'/'.join(BANK_META_FIELDS)})"
+        )
+        _print_order_line(res)
+        tq_problems = res["total_questions_problems"]
+        if tq_problems:
+            print(f"  _meta.total_questions: ❌ {'; '.join(tq_problems)}")
+        else:
+            print(f"  _meta.total_questions: python={tq['python']}, rust={tq['rust']} ✓")
+        for note in res["notes"]:
+            print(f"  ! 配对降级: {note}")
+        if res["banks_only_one_side"]:
+            print(
+                f"  ! 单侧独有 bank {len(res['banks_only_one_side'])} 个"
+                f"(不计入题目级分母,cards 覆盖见 T7):"
+            )
+            for note in res["banks_only_one_side"]:
+                print(f"    - {note}")
+        for key in ("samples", "order_samples", "meta_samples"):
+            for s in res[key]:
+                print(f"  - {s}")
+
+        if res["total"] == 0:
+            reasons.append("分母为 0 —— 没有可比较的题目,门禁无法判定")
+        if res["pct"] > args.threshold:
+            reasons.append(f"题目差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
+        if res["order_mismatched"] > 0:
+            reasons.append(f"{res['order_mismatched']} 处题目顺序不一致")
+        if res["meta_mismatched"] > 0:
+            reasons.append(f"{res['meta_mismatched']} 个 bank 的 meta 不一致")
+        if tq_problems:
+            reasons.extend(tq_problems)
+        if res["order_checked"] == 0:
+            reasons.append(
+                "顺序维度未检查(配对降级)—— 不能把「没检查」读成「检查过且没问题」"
+            )
+
+    elif args.mode == "cards":
+        res = compare_cards(py, rust)
+        print(
+            f"卡片级 parity: {res['mismatched']} / {res['total']} 张卡片不一致 "
+            f"({res['pct']:.2f}%,阈值 {args.threshold:.2f}%)"
+        )
+        print(
+            f"  分母 = 参与比较的卡片数(python {_count_cards(py)} 张 / "
+            f"rust {_count_cards(rust)} 张)"
+        )
+        tc = res["total_cards"]
+        if res["structural"]:
+            print(f"  _meta.total_cards: ❌ {'; '.join(res['structural'])}")
+        else:
+            print(f"  _meta.total_cards: python={tc['python']}, rust={tc['rust']} ✓")
+        for s in res["samples"]:
+            print(f"  - {s}")
+        if res["total"] == 0:
+            reasons.append("分母为 0 —— 没有可比较的卡片,门禁无法判定")
+        if res["pct"] > args.threshold:
+            reasons.append(f"卡片差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
+        reasons.extend(res["structural"])
+
+    else:  # answers
+        res = compare_answers(py, rust)
+        print(
+            f"合并答案 parity: {res['mismatched']} / {res['total']} 题答案不一致 "
+            f"({res['pct']:.2f}%,阈值 {args.threshold:.2f}%)"
+        )
+        print(
+            "  分母 = 被 answers_*.json 的合并覆盖过的题数"
+            "(python 侧重新合并 vs rust 侧 banks/ 里烘好的答案)"
+        )
+        if res["structural"]:
+            print(f"  ! {'; '.join(res['structural'])}")
+        for s in res["samples"]:
+            print(f"  - {s}")
+        if res["total"] == 0:
+            reasons.append(
+                "分母为 0 —— 没有被合并覆盖的题,门禁无法判定"
+                "(python 侧 dump 是不是没用 `--with-answers` 生成的?)"
+            )
+        if res["pct"] > args.threshold:
+            reasons.append(f"合并答案差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
+        reasons.extend(res["structural"])
 
     if reasons:
         print("❌ parity FAIL:" + "; ".join(reasons), file=sys.stderr)

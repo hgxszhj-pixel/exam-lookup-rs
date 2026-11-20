@@ -73,6 +73,17 @@ enum Cmd {
         out: PathBuf,
     },
 
+    /// 把**卡片**语料 dump 成 JSON(对齐 Python `scripts/dump_cards.py`)— parity 比对用。
+    ///
+    /// 为什么单独一个子命令:卡片不是考试题,`dump` 只导 `r.questions`,
+    /// 于是 1278 张卡片**从不进任何 dump** ⇒ 卡片语料在 parity 门禁里覆盖率为 0。
+    /// 混进 `dump` 会让题目级比较的 bank 集合变形(卡片 bank 的 `questions` 恒为空),
+    /// 单开一个命令让两侧的产物形状完全对称。
+    DumpCards {
+        /// 目标 JSON 文件
+        out: PathBuf,
+    },
+
     /// 列出 cache.db 中所有 source 的缓存条目。
     Cache {
         /// cache.db 路径
@@ -130,6 +141,10 @@ fn main() -> Result<()> {
         Cmd::Dump { out } => {
             let data_root = resolve_data_root(&cli.data_root, "dump")?;
             run_dump(&data_root, &out)
+        }
+        Cmd::DumpCards { out } => {
+            let data_root = resolve_data_root(&cli.data_root, "dump-cards")?;
+            run_dump_cards(&data_root, &out)
         }
         Cmd::Cache { db } => run_cache_list(&db),
         Cmd::Tick { cache } => {
@@ -358,6 +373,74 @@ fn run_dump(data_root: &Path, out: &Path) -> Result<()> {
         total_q,
         src_count
     );
+    Ok(())
+}
+
+/// 把**卡片**语料 dump 成 JSON(T7:卡片侧 parity 的 Rust 参照产物)。
+///
+/// 只加载 `crawl_cards` 这一个 source —— 与 Python 侧 `scripts/dump_cards.py`
+/// 同款口径(两侧都只认 `crawl/*问答*.json`)。加载全部 source 会把题库侧的
+/// 坏文件也卷进本命令的 stderr,`dump_parity.sh` 的「跳过文件 ⇒ 判红」判据
+/// 就错位了(题库侧的问题由 `dump` 那一步负责)。
+fn run_dump_cards(data_root: &Path, out: &Path) -> Result<()> {
+    let src =
+        find_source(exam_engine::source::crawl_cards::CrawlCardsSource::ID).ok_or_else(|| {
+            anyhow::anyhow!(
+                "source not found: {}",
+                exam_engine::source::crawl_cards::CrawlCardsSource::ID
+            )
+        })?;
+    let outcome = src.load(data_root)?;
+    // 文件级失败:非致命,但必须让用户看见(C-01:两侧共享「坏文件就跳过」的
+    // 语义 ⇒ 语料级的回归会被同步吞掉;`dump_parity.sh` 靠这一行判红)。
+    for issue in &outcome.issues {
+        eprintln!("! 跳过 {}: {}", issue.path.display(), issue.message);
+    }
+
+    let mut banks = serde_json::Map::new();
+    let mut total_cards = 0usize;
+    for r in outcome.results {
+        if r.cards.is_empty() {
+            continue;
+        }
+        let cards: Vec<serde_json::Value> = r
+            .cards
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "title": c.title,
+                    "body": c.body,
+                    "tags": c.tags,
+                    "sourceNote": c.source_note,
+                })
+            })
+            .collect();
+        total_cards += cards.len();
+        banks.insert(
+            r.bank_id.as_str().to_string(),
+            serde_json::json!({ "cards": cards }),
+        );
+    }
+
+    let mut dump = serde_json::Map::new();
+    // 一张卡片都没有时**不出现**这个 source key(Python 侧同款契约)。
+    if !banks.is_empty() {
+        dump.insert(src.id().to_string(), serde_json::Value::Object(banks));
+    }
+    dump.insert(
+        "_meta".to_string(),
+        serde_json::json!({"total_cards": total_cards, "schema": "cards-v1"}),
+    );
+
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent).context("create dump-cards parent dir")?;
+        }
+    }
+    let json = serde_json::to_string_pretty(&dump).context("serialize dump-cards")?;
+    std::fs::write(out, json).context("write dump-cards")?;
+    println!("dump-cards 写入 {} ({} 张卡片)", out.display(), total_cards);
     Ok(())
 }
 
