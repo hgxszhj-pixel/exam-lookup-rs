@@ -4,13 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-A Rust rewrite of a Python exam-prep tool (题库 lookup + 问答材料 / Q&A material). The Python
-project at `/Users/hgxszhj/x_videos-dowloads/exam-lookup/` is a **read-only data source** —
-this repo never writes to it. The engine design is borrowed from
-[`newsnext/newsnow`](https://github.com/newsnext/newsnow) (glob-registered sources, interval
-tiers, cache-first status).
-
-Everything is a single Rust workspace with three crates:
+A Rust rewrite of a Python exam-prep tool (题库 lookup + 问答材料 / Q&A material). The Python project at
+`/Users/hgxszhj/x_videos-dowloads/exam-lookup/` is a **read-only data source** — this repo never writes to it
+(`banks/*.json` = question banks, `crawl/` = Q&A cards). The engine design is borrowed from
+[`newsnext/newsnow`](https://github.com/newsnext/newsnow): link-time auto-registered sources, interval tiers,
+cache-first status.
 
 | Crate | Kind | Role |
 |---|---|---|
@@ -21,44 +19,44 @@ Everything is a single Rust workspace with three crates:
 ## Commands
 
 ```bash
-# build / test / lint  (all three are the acceptance gate)
-cargo build --workspace
-cargo test  --workspace                        # 129 tests: 108 engine + 21 app + 0 cli
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all
+# build / test / lint — the acceptance gate. Verified green on this machine:
+#   build exit 0 · 129 tests passed (108 engine + 21 app + 0 cli) · clippy 0 warnings
+/usr/local/bin/cargo build --workspace
+/usr/local/bin/cargo test  --workspace
+/usr/local/bin/cargo clippy --workspace --all-targets -- -D warnings
 
 # single test / subset
-cargo test -p exam-engine --lib search::tests::fts_hits_chinese_query
-cargo test -p exam-engine --lib search::       # one module's tests
-cargo test -p exam-app                         # the app crate is a bin; no --lib
-cargo test -p exam-engine --lib -- --list      # list all test names
+/usr/local/bin/cargo test -p exam-engine --lib search::tests::fts_hits_chinese_query
+/usr/local/bin/cargo test -p exam-engine --lib search::       # one module's tests
+/usr/local/bin/cargo test -p exam-engine --lib -- --list      # list all test names
+/usr/local/bin/cargo test -p exam-app                         # app is a bin crate; no --lib
 
 # run
-cargo run --bin exam-cli -- sources             # list registered sources
-cargo run --bin exam-cli -- --data-root <ROOT> load --source json_banks
-cargo run --bin exam-cli -- --data-root <ROOT> index --out questions.db --rebuild
-cargo run --bin exam-cli -- search --db questions.db "高空作业" --json
-cargo run -p exam-app                           # GUI (macOS .app window)
+/usr/local/bin/cargo run --bin exam-cli -- sources                       # registered sources
+/usr/local/bin/cargo run --bin exam-cli -- --data-root <ROOT> index --out questions.db --rebuild
+/usr/local/bin/cargo run --bin exam-cli -- search --db questions.db "高空作业" --json
+/usr/local/bin/cargo run -p exam-app                                     # GUI (macOS window)
 
 # bench / smoke / parity
-cargo bench --bench perf                       # 6 divan gates (see perf budget below)
-cargo run -p exam-engine --example smoke_realdata -- <ROOT> /tmp/smoke.db
-bash scripts/dump_parity.sh <exam-lookup-root> /tmp/exam-parity
+/usr/local/bin/cargo bench --bench perf                                  # 6 divan gates
+/usr/local/bin/cargo run -p exam-engine --example smoke_realdata -- <ROOT> /tmp/smoke.db
+bash scripts/dump_parity.sh <exam-lookup-root> /tmp/exam-parity           # Rust dump vs Python dump
 ```
 
-`--data-root` is a **global** flag: it must come *before* the subcommand. `load`/`index`/`dump`/`tick`/`run`
-all require it and fail fast if it does not exist.
+`--data-root` is a **global** flag: it goes *before* the subcommand. `load`/`index`/`dump`/`tick`/`run` all
+require it and fail fast if it is missing.
 
 ### Where the tests live
 
-There is no `tests/` directory — every test is an inline `#[cfg(test)] mod tests` in the module it
-covers. `exam-engine` has one test module per source file; `exam-app` has tests only in `state.rs`,
-`wrongbook.rs`, and `ui/settings.rs` (`mod ssr_tests`); `exam-cli` has none.
+There is no integration-test directory (the root `tests/fixtures/` is empty and untracked). Every test is an
+inline `#[cfg(test)] mod tests` in the module it covers. `exam-engine` has one test module per source file;
+`exam-app` has tests only in `state.rs`, `wrongbook.rs`, and `ui/settings.rs` (`mod ssr_tests`); **`exam-cli`
+has none** — a green `cargo test` says nothing about CLI behaviour, and `scripts/dump_parity.sh` is the only
+thing pinning it.
 
-The GUI tests use `dioxus-ssr` rather than a live window: build a `VirtualDom` with
-`VirtualDom::new_with_props(harness, state)`, call `rebuild_in_place()`, then `render(&dom)` and assert
-on the HTML string. The harness **must** be a plain `fn(AppState) -> Element` (a capture-free fn
-pointer) — that is what `new_with_props` requires.
+GUI tests use `dioxus-ssr` instead of a live window: build a `VirtualDom::new_with_props(harness, state)`,
+call `rebuild_in_place()`, then `render(&dom)` and assert on the HTML string. The harness **must** be a
+capture-free `fn(AppState) -> Element` pointer — that is what `new_with_props` requires.
 
 ## Architecture
 
@@ -66,16 +64,16 @@ pointer) — that is what `new_with_props` requires.
 
 ```
 x_videos-dowloads/exam-lookup/   ← read-only Python output
-  banks/*.json  answers_*.json  crawl/问答*.json
+  banks/*.json   crawl/*.json
         │ Source::load(data_root)          ← inventory-registered, no side effects
 ┌───────▼──────────────────────────────────────────────────┐
 │ exam-engine                                              │
-│   source/  json_banks → LoadResult{bank_id, questions}  │
-│             crawl_cards → LoadResult{bank_id, cards}     │
+│   source/   json_banks → LoadResult{bank_id, questions}  │
+│              crawl_cards → LoadResult{bank_id, cards}    │
 │   index.rs  LoadResult → SQLite (q / card + 2 FTS tables)│
-│   search.rs FTS5 → bm25, fallback LIKE n-gram           │
+│   search.rs FTS5 → bm25, fallback LIKE n-gram            │
 │   scheduler.rs / cache.rs  Interval tiers + 3-state cache│
-│   watcher.rs  notify debounce → rebuild trigger (app)   │
+│   watcher.rs  notify debounce → rebuild trigger (app)    │
 └───────┬──────────────────────────────────────────────────┘
         │
   exam-cli (clap)            exam-app (Dioxus)
@@ -87,157 +85,126 @@ x_videos-dowloads/exam-lookup/   ← read-only Python output
 |---|---|---|
 | `types.rs` | `BankId`/`QuestionId` newtypes, `Question`, `CardItem`, `QuestionType` | parse anything |
 | `error.rs` | `EngineError` (thiserror) | swallow errors |
-| `source/` | read JSON → `Vec<LoadResult>` | touch SQLite |
-| `index.rs` | `LoadResult` → SQLite rows + FTS | parse raw JSON |
+| `source/mod.rs` | the `Source` trait, the `Interval` tiers, the inventory registry, `load_json_bounded` | touch SQLite |
+| `source/json_banks.rs` | `banks/*.json` → questions | — |
+| `source/crawl_cards.rs` | `crawl/` Q&A material → cards | — |
+| `index.rs` | `LoadResult` → SQLite rows + FTS tables | parse raw JSON |
 | `search.rs` | `SearchQuery` → hits | store results |
-| `scheduler.rs` | `Interval` tiers, due-selection, tick loop | parse |
+| `scheduler.rs` | due-selection, tick loop, failure backoff | parse |
 | `cache.rs` | `CacheStatus{Fresh,Stale,Expired}` + `CacheStore` | read source data |
-| `parse.rs` | normalization helpers (`norm`, `stem_of`, `cjk_expand`, `parse_options`) | — |
+| `parse.rs` | normalization (`norm`, `stem_of`, `cjk_expand`, `parse_options`) | — |
 
 Invariants that hold across the codebase:
 
 - **`Source::load` is pure.** Reading files only; persisting is the caller's job (`IndexBuilder::rebuild`).
-- **`index.sqlite` is derived data.** Delete and rebuild freely; `banks/` + `crawl/` are the source of truth.
-- **Only `CacheStatus::Expired` triggers a fetch.** Fresh/Stale return directly.
-- **A failing source backs off exponentially** in `Scheduler::tick`: `5, 10, 20, 40, 80, 160, 300` s
-  (`next_backoff_secs`), then caps. Success resets `attempts` to 0.
+- **The index DB is derived data.** Delete and rebuild freely; `banks/` + `crawl/` are the source of truth.
+- **Only `CacheStatus::Expired` triggers a reload.** Fresh/Stale return directly.
+- **A failing source backs off exponentially** in `Scheduler::tick`: base 5 s, doubling, capped at 300 s
+  (`next_backoff_secs`); success resets the attempt counter.
+- **Input limits are deliberate, not arbitrary**: `MAX_QUERY_BYTES = 4096` (search.rs) and
+  `MAX_JSON_BYTES = 64 MiB` (source/mod.rs) bound untrusted files.
 
 ### The source registry
 
-Sources self-register at link time via the `inventory` crate — no central list to edit:
+Sources self-register at link time via the `inventory` crate — there is no central list to edit:
 
 ```rust
 // crates/exam-engine/src/source/<name>.rs
-pub struct MySource;
+static INSTANCE: MySource = MySource;
 impl Source for MySource { fn id(&self) -> &'static str { "..." } /* + display_name, interval, load */ }
-inventory::submit!(SourceEntry { source: &MySource as &dyn Source });
+inventory::submit!(crate::source::SourceEntry { source: &INSTANCE });
 ```
 
-`Source` must stay object-safe (`dyn Source`), `Send + Sync + 'static`. `inventory` is **desktop-only** —
-it does not work on wasm (R-005).
+`Source` must stay object-safe (`dyn Source`) and `Send + Sync + 'static`. `inventory` is **desktop-only** — it
+does not work on wasm (R-005). `Interval` mirrors newsnow's `Time.*` tiers: `Test` 1 s, `Realtime` 2 min,
+`Fast` 5 min, `Default` 10 min, `Common` 30 min, `Slow` 60 min.
 
-`Interval` mirrors newsnow's `Time.*` tiers: `Test` 1s, `Realtime` 2min, `Fast` 5min, `Default` 10min,
-`Common` 30min, `Slow` 60min.
+`json_banks` deliberately skips `answers_*.json` (different schema), `selftest`, and `*.json.bak`.
 
 ### SQLite schema (`index.rs`, `SCHEMA_VERSION = 2`)
 
 Five tables: `q` (questions), `q_fts` (FTS5 virtual), `card` (Q&A material), `card_fts` (FTS5 virtual),
-`meta` (key/value). `q_fts` and `card_fts` use `tokenize = 'unicode61 remove_diacritics 2'`.
-`IndexBuilder::open` sets WAL journal mode. `rebuild` = `init_schema` + `truncate` + `populate`.
+`meta` (key/value). The FTS tables use `tokenize = 'unicode61 remove_diacritics 2'`. `IndexBuilder::open`
+sets WAL journal mode; `rebuild` = `init_schema` + `truncate` + `populate`.
 
 ### Search strategy
 
-1. Exact stem match (`nqstem`) — mirrors Python `solve.py::lookup` first attempt.
+1. Exact stem match (`nqstem`) — mirrors Python `solve.py::lookup`'s first attempt.
 2. `q_fts MATCH` → ranked by `bm25(q_fts)` (`MatchKind::Fts`).
 3. Zero hits → `q.nq LIKE '%…%'` OR-joined per character (`MatchKind::Like`).
 
 CJK has no trigram tokenizer (rusqlite's `bundled` feature lacks the extension), so Chinese is handled by
-inserting spaces between characters plus the LIKE fallback (R-001). bm25 ordering differs from Python's
-LIKE ordering — a known, accepted deviation (R-009).
-
-Query length is capped at `MAX_QUERY_BYTES = 4096`; JSON files at `MAX_JSON_BYTES = 64 MiB` — both are
-defense-in-depth limits from the 2026-10-12 audit round, not arbitrary.
+inserting spaces between characters plus the LIKE fallback (R-001). bm25 ordering differs from Python's LIKE
+ordering — a known, accepted deviation (R-009).
 
 ### `exam-app` (Dioxus desktop)
 
-- `main.rs` → `dioxus::launch(App)`. `app.rs` provides `AppState` via `use_context_provider`,
-  applies the theme to `document.documentElement[data-theme]`, and mounts the router. Global CSS lives
-  in `APP_CSS` in `app.rs` as a `const` string.
-- `router.rs` — `Route` enum via `dioxus_router`'s `#[derive(Routable)]`. All pages sit under a
-  `#[layout(ShellLayout)]`; `/` redirects to `/ask`; `/:..segments` is a 404.
-  Routes: `/ask`, `/practice`, `/cards`, `/wrong`, `/settings`.
-- `state.rs` — `AppState`, the single shared context. Fields: `settings: Arc<RwLock<AppSettings>>`,
-  `db: Arc<Mutex<Option<Connection>>>`, `wrong_book: WrongBookStore`,
-  `db_status: Arc<RwLock<DbStatus>>`, `rebuild_lock: Arc<Mutex<()>>`,
-  `watcher: Arc<Mutex<Option<JoinHandle<()>>>>`, `watcher_enabled: Arc<AtomicBool>`.
-  `Connection` is `Send` but **not** `Sync`, so it is wrapped in `Arc<Mutex<Option<Connection>>>` to
-  satisfy the `Clone` bound that `use_context_provider` requires.
+- `main.rs` → `dioxus::launch(App)`. `app.rs` provides `AppState` via `use_context_provider`, applies the
+  theme to `document.documentElement[data-theme]`, and mounts the router. Global CSS is the `APP_CSS` const
+  string in `app.rs`.
+- `router.rs` — `Route` enum via `#[derive(Routable)]`. All pages sit under `#[layout(ShellLayout)]`;
+  `/` redirects to `/ask`; `/:..segments` is a 404. Routes: `/ask`, `/practice`, `/cards`, `/wrong`,
+  `/settings`.
+- `state.rs` — `AppState`, the single shared context: `settings: Arc<RwLock<AppSettings>>`,
+  `db: Arc<Mutex<Option<Connection>>>`, `wrong_book: WrongBookStore`, `db_status: Arc<RwLock<DbStatus>>`,
+  `rebuild_lock: Arc<Mutex<()>>`, `watcher: Arc<Mutex<Option<JoinHandle<()>>>>`,
+  `watcher_enabled: Arc<AtomicBool>`. `Connection` is `Send` but **not** `Sync`, so it is wrapped in
+  `Arc<Mutex<Option<Connection>>>` to satisfy the `Clone` bound `use_context_provider` requires.
 - **Sharing model: Dioxus context, not signals.** `AppState` is provided once in `App` and read with
-  `use_context::<AppState>()`; each page keeps its *own* ephemeral state in local `use_signal`s
-  (query text, hit list, current question index). Do not reach for signals to share cross-page state.
-- `ui/` — one file per page: `shell.rs` (nav + `DbStatusBadge` + `HelpBar`), `ask.rs` (live keyword
-  search, limit 16), `practice.rs` (drill + grading + writes wrong answers), `cards.rs` (Q&A material
-  via `search_cards`, limit 32), `wrong.rs` (wrong-answer book; exports JSON to `~/Desktop/exam-wrong.json`),
-  `settings.rs` (theme / data root / db path / auto-rebuild / rebuild button).
+  `use_context::<AppState>()`; each page keeps its *own* ephemeral state in local `use_signal`s (query text,
+  hit list, current question index). Do not reach for signals to share cross-page state.
+- `ui/` — one file per page: `shell.rs` (nav + DB status badge + help bar), `ask.rs` (live keyword search),
+  `practice.rs` (drill + grading + writes wrong answers), `cards.rs` (Q&A material), `wrong.rs` (wrong-answer
+  book; exports JSON to `~/Desktop/exam-wrong.json`), `settings.rs` (theme / data root / db path /
+  auto-rebuild / rebuild button).
 - `wrongbook.rs` — `WrongBook` persisted to `~/Library/Application Support/exam-lookup-rs/wrong.json`
-  (`dirs::data_dir()`), deduped by question id.
+  (`dirs::data_dir()`), deduped by question id. Settings live in
+  `~/Library/Application Support/exam-lookup-rs/settings.json` (`dirs::config_dir()`).
 
-Settings live in `~/Library/Application Support/exam-lookup-rs/settings.json` (`dirs::config_dir()`);
-default `data_root` is the absolute Python path, default `db_path` is `questions.db` in the cwd.
-
-**The GUI does not use `Scheduler` or `CacheStore`.** It only touches the engine through `search`,
-`search_cards`, `watch`, and `IndexBuilder` (for `rebuild_index`). Refresh in the GUI is driven by the
-`notify`-based `DataRootWatcher`, not by the interval scheduler — the scheduler/cache tier is
-CLI-only (`tick` / `run` / `cache`).
+**The GUI does not use `Scheduler` or `CacheStore`.** It touches the engine only through `search`,
+`search_cards`, `watch`, and `IndexBuilder::rebuild`. GUI refresh is driven by the `notify`-based
+`DataRootWatcher`; the interval scheduler/cache tier is CLI-only (`tick` / `run` / `cache`).
 
 Rebuild concurrency: `rebuild_index` takes `rebuild_lock.try_lock()` and returns `Err("已有重建在进行")`
-immediately rather than blocking the UI thread, because three things can trigger a rebuild at once —
-the Settings button, the watcher thread, and bootstrap.
-
-The watcher itself is a `notify` debounce (300 ms) running on a background thread that consumes
-`rx.recv_timeout(500ms)` and calls `rebuild_index`. `ensure_watcher()` is idempotent, so it will *not*
-follow a changed `data_root` — that is what `sync_watcher(enabled)` is for: on `data_root` change it
-stops and restarts the watcher so it listens to the new path.
+immediately rather than blocking the UI thread, because three things can trigger a rebuild at once — the
+Settings button, the watcher thread, and bootstrap. `ensure_watcher()` is idempotent and will *not* follow a
+changed `data_root`; `sync_watcher(enabled)` is what stops and restarts it onto the new path.
 
 ### `exam-cli`
 
-`--data-root` is global and required by most subcommands. `dump` writes a JSON file shaped
-`{source_id: {bank_id: {meta, questions[]}}, "_meta": {total_questions, schema}}` — this is the
-contract that `scripts/dump_parity.sh` diffs against Python's `qbank.py dump`.
+`--data-root` is global and required by most subcommands. `dump` writes
+`{source_id: {bank_id: {meta, questions[]}}, "_meta": {total_questions, schema}}` — that is the contract
+`scripts/dump_parity.sh` diffs against Python's `qbank.py dump` (threshold: ≤ 1 % diff).
 
 ## Gotchas
 
-- **`cargo fmt` reformats the whole repo.** The committed code was formatted with an older rustfmt;
-  the local rustfmt 1.10 (style edition 2024) reorders `pub use` groups and `pub mod` lines, producing
-  a ~28-file cosmetic diff. `cargo fmt --check` therefore fails on the committed tree. The main
-  checkout currently *already* carries that reformat as an uncommitted change — do not treat it as
-  your edit, and do not reformat files outside the scope of your task.
-- **Dioxus is not pinned.** `crates/exam-app/Cargo.toml` says `version = "0.7.9"` (a caret range), and
-  the lockfile resolves **0.7.10**. README/R-004 claims `=0.7.9` pinning; that claim is stale.
-- **No `rust-toolchain.toml` on `main`.** It exists only on the CI branches (pinning `1.99.1` with
-  `rustfmt` + `clippy`), so fmt/clippy behaviour is not reproducible across machines today.
-- **`exam-cli` has zero tests.** Engine and app are well covered; CLI behaviour is only pinned by
-  `scripts/dump_parity.sh` against the Python implementation.
-- **`.claude/` is gitignored.** Agent worktrees live under `.claude/worktrees/` and are untracked —
-  they will not show up in `git status` and must not be committed.
-- **`practice.rs` bypasses the engine.** It runs raw SQL
-  (`SELECT id,src,question,answer FROM q LIMIT 20`) through `state.conn()` instead of
-  `exam_engine::search`, which couples the GUI directly to the `q` table schema. A column rename in
-  `index.rs` breaks the practice page with no compile error. Keep this in mind before touching the
-  schema.
-- **The settings round-trip test does not touch the real config dir.** `settings.json` lives under
-  `dirs::config_dir()`, which is not redirectable in tests, so the round-trip test only exercises the
-  internal `RawSettings` serde layer — not actual save/load. Do not read it as proof that persistence
-  works.
-- **Errors are typed at the library boundary.** `EngineError` (thiserror) inside `exam-engine`,
-  `anyhow::Result` in the app/CLI layers. Never flatten a typed error into a string
-  (`anyhow!("{}", e)`) — it destroys `downcast_ref` and the repo has been bitten by this before.
-- **`git commit` does not actually run clippy or tests here.** The global `core.hooksPath` points at
-  `~/.git-hooks`, whose `pre-commit` delegates to lefthook — but lefthook is not installed and this
-  repo has no `.lefthook.yml`, so the hook prints "Can't find lefthook in PATH" and exits 0. The
-  Rust gate that actually contains clippy + tests lives in `~/.git-hooks/pre-commit-user`, which is not
-  wired into the hooks path. Run the three acceptance commands yourself before committing.
-- **Local `cargo` may be rewritten by the `rtk` hook.** For verification runs, use the absolute path
-  `/usr/local/bin/cargo` and confirm the output is non-empty rather than trusting the exit code alone.
-- **The external data source is not in this repo.** `banks/` and `crawl/` live under
-  `/Users/hgxszhj/x_videos-dowloads/exam-lookup/`. Anything that needs real data (the smoke example,
-  the parity script, E2E) needs that path, and it is not guaranteed to be present.
+- **Never run bare `cargo` on this machine.** A shell hook rewrites it and can return exit 0 with no output.
+  Always use the absolute `/usr/local/bin/cargo` and check the output is non-empty.
+- **The committed tree is not rustfmt-clean, and the working tree already carries the fix.** Local
+  rustfmt 1.10 (`style_edition` 2024) reformats all 27 `.rs` files; `cargo fmt --all -- --check` fails at
+  HEAD but passes in the working tree, which holds that reformat as an uncommitted diff. Do not treat it as
+  your edit, do not revert it, and do not let it ride along in an unrelated commit.
+- **Dioxus is not pinned.** `crates/exam-app/Cargo.toml` says `version = "0.7.9"` (a caret range) and the
+  lockfile resolves **0.7.10**. README / R-004 claim `=0.7.9` pinning — that claim is stale.
+- **No `rust-toolchain.toml` on `main`** (it exists only on the CI/topic branches), so fmt/clippy behaviour is
+  not reproducible across machines.
+- **`default_data_root()` hardcodes `/Users/hgxszhj/x_videos-dowloads/exam-lookup`** (`state.rs:90`) — a
+  developer-local absolute path baked into the shipped default; non-portable to any other machine.
+- **`cargo test` compiles examples but never runs them**, so `smoke_realdata` (the only consumer of the real
+  1760-question data root) sits outside test coverage. Run it explicitly.
+- **`block v0.1.6` future-incompat notice** prints on every cargo command. Expected noise, not a regression.
+- **Git layout is unusual.** `origin/HEAD` points at `audit-fix-2026-10-12`, not `main`; `main` sits at the
+  merged PR #1, while newer work lives on topic branches under `.claude/worktrees/`. A worktree created from
+  `origin/HEAD` therefore lands on the audit-fix base, **not** on `main` — check `git log --oneline` in the
+  worktree before assuming you have the current tree.
+- **Machine-level git limits**: the GitHub OAuth token lacks the `workflow` scope, so any push touching
+  `.github/workflows` is rejected (put workflow commits last); and the network to github.com is flaky — use
+  `git ls-remote` to confirm a push landed rather than trusting a truncated `git push` exit code.
 
-## Performance budget (`docs/reports/R-PERF.md`)
+## Where the docs live
 
-`cargo bench --bench perf` locks six regressions: `build_index`, `search_fts`, `search_like`,
-`search_cards_fts`, `load_json_banks`, `load_crawl_cards`. Thresholds: build_index ≤ 35 ms,
-search_fts ≤ 2.5 ms, search_like ≤ 3.0 ms. Numbers must not regress before a release.
-
-## Where the design decisions live
-
-- `docs/architecture.md` — data flow, crate boundaries, module boundary table, invariants.
-- `docs/engine-design.md` — the newsnow → Rust mapping and the rejected alternatives
-  (`inventory` vs `linkme`, native AFIT vs `async-trait`, FTS5 vs Tantivy).
-- `docs/port-from-python.md` — per-file mapping of the Python source, including what was
-  deliberately **not** ported (crawlers, anti-bot, PDF/HTML parsing — R-002/R-007).
-- `docs/reports/R-*.md` — the numbered decision records. `R-001` (CJK search), `R-002` (doc parsing),
-  `R-006` (wrong-book persistence), `R-007` (network/anti-bot: not migrated), `R-009` (ranking
-  deviation vs Python), `R-PERF` (budgets), `R-015` (dump parity result).
-- `HANDOFF.md` — session-to-session state, phase log, and the acceptance commands.
-- `docs/plans/` — dated implementation plans (audit round, watcher integration).
+- `README.md` — project overview, phase table, data contract for `banks/<name>.json`.
+- `HANDOFF.md` — current state, phase log, key-file index. **Read this first** in a new session.
+- `docs/architecture.md`, `docs/engine-design.md`, `docs/port-from-python.md` — design deep-dives.
+- `docs/reports/R-*.md` — one report per decided issue (search ranking deviations, caching, coverage, perf
+  baselines). `docs/plans/` holds dated implementation plans.
