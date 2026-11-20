@@ -106,6 +106,17 @@ T9 ──▶ 召回基线(可与 R-033 的修复决策合并)
 | 15 | 16 个 `pub` 项在 **binary crate** 里,`RebuildError` 从不跨到 UI | DC-09 |
 | 16 | `crawl_cards.rs` 的 3 个 `#[allow(dead_code)]` serde sink + 一个带未读字段的 `RawMeta` | DC-08 |
 
+### 5.2b 本轮 code-review(Standards 轴)提出、**判定为「需人工判断」**的项
+
+| # | 事项 | 依据 |
+|---|---|---|
+| 17 | **两个新脚本超过仓库自己的 800 行上限**:`scripts/recall_diff.py` **1154 行**(新)· `scripts/parity_check.py` **1399 行**(基线 798 —— 那个脚本是**特意**压在上限下的) | Standards A5 / B10 |
+| 18 | **本轮新增的 bank 过滤 SQL 有 5 处同款** `AND (? IS NULL OR src = ?)`(`search.rs:145,190,218,274,303`,其中 3 处是本轮 E-01/E-02 修的)—— 抽不抽公共片段? | Standards B1 |
+| 19 | `SearchQuery.bank_filter: Option<String>`,而 `CLAUDE.md` 说 ID 由 `types.rs` 的 `BankId` newtype 统一 —— 该不该换成 newtype? | Standards B2 |
+| 20 | `parity_check.py` 的 3 个 mode 分支各自重写了一遍「total==0 / pct>阈值 / 结构性 ⇒ 红」的判定,而 `gate_passes()` 只被 `--self-test` 用 —— CLI 路径与自测路径的「红」判定**不是同一份代码**,两者可能漂移 | Standards B5 |
+| 21 | `recall_diff.py` 的 `explain()` 收 **9 个位置参数**、其中 4 个裸 bool 总是成群出现,且 `like_expected` 与 `like_py_key` 是近似同义词 —— 传反了会**静默**污染结论 | Standards B9 |
+| 22 | 新 Python 里的超长函数:`run_one_corpus` ~190 行 · `render_markdown` ~158 行 · `main` ~160 行 · `parity_check.self_test()` ~220 行(仓库自己的「>50 行」规则) | Standards B10 |
+
 ## 6. 本轮 DoD 达成情况
 
 - [x] 每个落地的 ticket 的验收标准**实跑过**,输出贴进对应 `docs/reports/R-0NN-*.md`
