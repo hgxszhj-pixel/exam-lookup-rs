@@ -1,0 +1,13 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+#
+# 注意:下面两条是 2026-11-20 验收「property 能红」时**注入缺陷**(cjk_expand
+# 丢弃 CJK 字符「中」)时被 proptest 收缩出来的种子,不是线上缺陷。
+# 注入撤销后它们在当前实现下是绿的 —— 留在这里是为了每次跑测试都重跑一遍
+# 「中」这个最典型的 CJK 单字,当作丢字回归的常驻哨兵。
+cc b0f46e823bb0f0ab63827db016fb1992a3029bb92e18cd5be0b3402e04ca49b2 # shrinks to s = "中"
+cc 027b98166bdd0076a8581a3e55b541f39511708eeabf58daef1b67214ed6b03e # shrinks to s = "中"
