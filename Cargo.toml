@@ -36,3 +36,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # benchmark (dev-only)
 divan = "0.1"
+
+# property-based testing (dev-only)
+# 只在 `[dev-dependencies]` 里引用 —— dev-dep 不进发布二进制的依赖图。
+proptest = "1"

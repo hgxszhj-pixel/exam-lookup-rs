@@ -788,3 +788,197 @@ mod tests {
         );
     }
 }
+
+/// T11:`build_fts_term` / `escape_like` 的 property-based 测试。
+///
+/// 这两个函数是**检索链路最末端的纯函数**:产物被直接塞进 SQL
+/// (`q_fts MATCH ?` / `nq LIKE ? ESCAPE '\'`)。
+/// 老测试只断言了它们的**字符串形态**,从没让 SQLite 真的解析/执行过 ——
+/// 整个机制坏掉也照样绿(P1-2 的老坑就是这么漏过去的)。
+/// 所以这里的 property 一律**连着真 SQL 一起验**。
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::parse::cjk_expand;
+    use proptest::prelude::*;
+
+    /// LIKE 转义的测试字母表 —— 必须含 `\`、`%`、`_` 这三个被转义的字符。
+    const LIKE_ALPHABET: &[char] = &[
+        'a', 'b', 'z', 'A', 'Z', '0', '9', '中', '国', '网', '络', '%', '_', '\\', ' ', '.', ',',
+        '-', '/',
+    ];
+
+    /// CJK 词字符(只取 `is_cjk` 认的那三段)。
+    const CJK_CHARS: &[char] = &[
+        '中', '国', '网', '络', '安', '全', '文', '本', '题', '干', '什', '么', '保', '密',
+    ];
+
+    /// ASCII 词字符(unicode61 认,且 `is_cjk` 不认)。
+    const ASCII_WORD_CHARS: &[char] = &['a', 'b', 'z', 'A', 'B', 'Z', '0', '9', 'x', 'y', 'Q', 'W'];
+
+    /// 词与词之间的分隔符 —— 都不是 CJK,也不是 unicode61 的词字符。
+    const SEPARATORS: &[char] = &[' ', '\t', '，', '.', ','];
+
+    /// 任意文本(0..40 字符)—— 覆盖「什么乱七八糟的查询串都来一下」。
+    fn any_text() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            prop::sample::select(
+                &[
+                    'a', 'b', 'z', 'A', 'Z', '0', '9', '中', '国', '网', '络', ' ', '\t', '\n',
+                    '，', '。', '、', '（', '）', '(', ')', '?', '!', '-', '_', '/', '\\', '"',
+                    '\'', '%', '*', '+', '=', '~', '^', '{', '}', '$', '#', '@', '&', '`', '<',
+                    '>', '|', '[', ']', ';', ',', '.',
+                ][..],
+            ),
+            0..40,
+        )
+        .prop_map(|cs| cs.into_iter().collect())
+    }
+
+    /// 含 LIKE 通配符(`%` / `_` / `\`)的任意文本(1..24 字符)。
+    fn any_like_text() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(LIKE_ALPHABET), 1..24)
+            .prop_map(|cs| cs.into_iter().collect())
+    }
+
+    /// FTS5 测试表 —— 分词器与真库一致(`index.rs::CREATE_Q_FTS`)。
+    fn fts_table() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE f USING fts5(t, tokenize = 'unicode61 remove_diacritics 2');",
+        )
+        .unwrap();
+        conn
+    }
+
+    // `escape_like` 的转义在**真 SQL**里必须把通配符当字面量。
+    //
+    // 老测试 `escape_like_handles_wildcards` 只断言「转义后的字符串长这样」,
+    // 从没验证 SQL 是否真的匹配 —— 少了 `ESCAPE '\'` 它照样绿。
+    // 这里真的建表、真的插两行、真的查:
+    // - 字面量那一行**必须**命中;
+    // - 把通配符换成普通字符的干扰行**必须不**命中
+    //   (未转义的模式会命中它 —— 那就是「`100%` 匹配到 `100x`」的假阳性)。
+    // 一个「词」:纯 CJK 串 **或** 纯 ASCII 字母数字串。
+    //
+    // 注:这个 helper 必须定义在 `proptest!` 块**之外** —— 那条宏要求块里
+    // 每一项都是「`#[test] fn name(pat in strategy)`」形式的测试,
+    // 混进一个普通函数会让整块匹配失败(编译期报 `expected expression`)。
+    fn word() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::collection::vec(prop::sample::select(CJK_CHARS), 1..4)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            prop::collection::vec(prop::sample::select(ASCII_WORD_CHARS), 1..5)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+        ]
+    }
+
+    // 用分隔符拼起来的文本 —— **ASCII 词不会与 CJK 词直接相邻**。
+    //
+    // 这个限制是刻意的:索引侧(`cjk_expand`)只在「相邻两个 CJK」之间插空格,
+    // 于是「CJK + ASCII」会被 unicode61 粘成**一个** token,而查询侧
+    // (`build_fts_term`)却把 CJK 与 ASCII **拆开**成两个 token → 查不到。
+    // 这是 R-033 记的那个缺陷;本 property 只覆盖**两侧分词一致**的那一类输入。
+    fn separated_text() -> impl Strategy<Value = String> {
+        prop::collection::vec((word(), prop::sample::select(SEPARATORS)), 1..5).prop_map(|parts| {
+            let mut s = String::new();
+            for (w, sep) in parts {
+                s.push_str(&w);
+                s.push(sep);
+            }
+            s
+        })
+    }
+
+    proptest! {
+    #[test]
+    fn escape_like_pattern_matches_only_the_literal(raw in any_like_text()) {
+        let literal: String = raw.clone();
+        // 干扰行:把每个通配符换成一个普通字符 —— 与字面量等长、内容不同,
+        // 所以「字面量」不可能是干扰行的子串。
+        let decoy: String = raw
+            .chars()
+            .map(|c| match c {
+                '%' | '_' | '\\' => 'X',
+                c => c,
+            })
+            .collect();
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t(v TEXT);").unwrap();
+        conn.execute("INSERT INTO t(v) VALUES (?1)", [&literal]).unwrap();
+        conn.execute("INSERT INTO t(v) VALUES (?1)", [&decoy]).unwrap();
+
+        let pat = format!("%{}%", escape_like(&literal));
+        let mut stmt = conn
+            .prepare("SELECT v FROM t WHERE v LIKE ?1 ESCAPE '\\'")
+            .unwrap();
+        let hits: Vec<String> = stmt
+            .query_map([&pat], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+
+        prop_assert!(
+            hits.contains(&literal),
+            "转义后的模式必须命中字面量那一行 (literal={:?} pat={:?})",
+            &literal,
+            &pat
+        );
+        if decoy != literal {
+            prop_assert!(
+                !hits.contains(&decoy),
+                "转义后的模式绝不能命中通配符展开的干扰行 (decoy={:?} pat={:?})",
+                &decoy,
+                &pat
+            );
+        }
+    }
+
+    // `build_fts_term` 的产物必须是 **FTS5 能接受**的 MATCH 表达式。
+    //
+    // `try_fts` 把产物直接塞进 `q_fts MATCH ?`:
+    // 表达式一旦语法不合法,SQLite 报错 → 整条检索链路失败
+    // (不是「查不到」,是「报错」)。老测试从没让 FTS5 真的解析过它。
+    #[test]
+    fn build_fts_term_is_accepted_by_fts5(text in any_text()) {
+        let term = build_fts_term(&text);
+        if term.is_empty() {
+            // `try_fts` 对空表达式直接返回空结果,根本不去查 FTS5。
+            return Ok(());
+        }
+        let conn = fts_table();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM f WHERE f MATCH ?1", [&term], |r| {
+                r.get(0)
+            })
+            .expect("build_fts_term 产出的表达式必须被 FTS5 接受");
+        prop_assert_eq!(n, 0, "空表不可能有命中");
+    }
+
+    // `build_fts_term` 的产物要能把**索引里的那一行**查回来(FTS5 往返)。
+    //
+    // 索引侧的文本是 `cjk_expand(stem)`,查询侧是 `build_fts_term(query)`:
+    // 两边分词必须一致,否则就是「索引里有、查不到」——
+    // 而 FTS 不报错,只是 0 命中(用户看到的是「搜不到」)。
+    #[test]
+    fn build_fts_term_round_trips_through_fts5(text in separated_text()) {
+        let conn = fts_table();
+        conn.execute("INSERT INTO f(t) VALUES (?1)", [cjk_expand(&text)])
+            .unwrap();
+        let term = build_fts_term(&text);
+        prop_assert!(!term.is_empty(), "非空文本必须产出非空表达式");
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM f WHERE f MATCH ?1", [&term], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        prop_assert_eq!(
+            n, 1,
+            "索引里明明有这一行,MATCH 却查不到 (text={:?} term={:?})",
+            &text,
+            &term
+        );
+    }
+    }
+}

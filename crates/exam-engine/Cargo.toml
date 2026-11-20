@@ -23,6 +23,7 @@ notify-debouncer-mini = "0.4"
 [dev-dependencies]
 tempfile = "3"
 divan.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "perf"

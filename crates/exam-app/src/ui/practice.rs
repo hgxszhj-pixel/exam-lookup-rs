@@ -827,3 +827,143 @@ mod ssr_tests {
         assert!(html.contains("未加载"), "空态提示必须存在");
     }
 }
+
+/// T11:判题纯函数 `is_correct` 的 property-based 测试。
+///
+/// R-019 的 47 条表驱动用例钉的是**已知输入**;这里钉的是**形状** ——
+/// 「多选题的判定不受答案键的顺序 / 分隔符 / 空白影响」。
+///
+/// 为什么重要:多选答案是索引层 `answer_keys.join("/")` 拼出来的,
+/// 而用户手上的写法跟它对不上是**常态**(`"A/B/C"` vs `"C、B、A"` vs `" A / B / C "`)。
+/// 顺序一敏感,同样的答案就被判错 → 用户白背一遍;
+/// 反过来(子集也算对)就是 R-019 修掉的那个「蒙中一个字母整题消失」。
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 答案键取值域 —— 真语料里多选答案 100% 是单个 ASCII 字母(R-019 §2)。
+    const KEYS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F'];
+
+    /// 判断题的「真」写法(R-019 §3.2)。
+    const TRUE_SPELLINGS: &[&str] = &["a", "t", "true", "对", "正确"];
+    /// 判断题的「假」写法(R-019 §3.2)。
+    const FALSE_SPELLINGS: &[&str] = &["b", "f", "false", "错", "错误"];
+
+    /// 一组**互不相同**的答案键(1..=4 个)。
+    fn key_set() -> impl Strategy<Value = Vec<char>> {
+        prop::collection::vec(prop::sample::select(KEYS), 1..=4).prop_map(|mut v| {
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+    }
+
+    /// 把键集合拼成某种写法(分隔符可换)。
+    fn join(keys: &[char], sep: &str) -> String {
+        keys.iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+
+    proptest! {
+    // 多选题:顺序 / 分隔符 / 空白都**不该**改变判定结果。
+    #[test]
+    fn multiple_verdict_is_invariant_under_order_and_whitespace(keys in key_set()) {
+        let qtype = QuestionType::Multiple;
+        let correct = join(&keys, "/");
+        let mut reversed = keys.clone();
+        reversed.reverse();
+
+        let variants = [
+            join(&keys, "/"),
+            join(&keys, "、"),
+            join(&reversed, "/"),
+            join(&reversed, "、"),
+            keys.iter()
+                .map(|k| format!(" {k} "))
+                .collect::<Vec<_>>()
+                .join("/"),
+            keys.iter()
+                .map(|k| format!("\t{k}\n"))
+                .collect::<Vec<_>>()
+                .join("、"),
+        ];
+        for picked in variants {
+            prop_assert!(
+                is_correct(&correct, &picked, &qtype),
+                "多选判定不该受顺序/分隔符/空白影响 (correct={correct:?} picked={picked:?})"
+            );
+        }
+    }
+
+    // 多选题:少一个键 / 多一个键 → **必须**判错。
+    //
+    // 这是「集合相等」的另一半:顺序无关 ≠ 子集也算对。
+    // 旧实现是 `contains` —— `"A/B"` vs `"A"` 判对,蒙中一个字母整题从错题本消失。
+    #[test]
+    fn multiple_verdict_changes_when_a_key_is_missing_or_extra(keys in key_set()) {
+        let qtype = QuestionType::Multiple;
+        let correct = join(&keys, "/");
+
+        if keys.len() > 1 {
+            let missing = join(&keys[..keys.len() - 1], "/");
+            prop_assert!(
+                !is_correct(&correct, &missing, &qtype),
+                "少选一个键必须判错 (correct={correct:?} picked={missing:?})"
+            );
+        }
+
+        // 多一个键:从取值域里挑一个集合里没有的
+        if let Some(extra_key) = KEYS.iter().copied().find(|k| !keys.contains(k)) {
+            let mut more = keys.clone();
+            more.push(extra_key);
+            let extra = join(&more, "/");
+            prop_assert!(
+                !is_correct(&correct, &extra, &qtype),
+                "多选一个键必须判错 (correct={correct:?} picked={extra:?})"
+            );
+        }
+    }
+
+    // 单选题:大小写 / 首尾空白不该改变判定结果;空选择必须判错。
+    #[test]
+    fn single_verdict_ignores_case_and_padding(key in prop::sample::select(KEYS)) {
+        let correct = key.to_string();
+        let lower = key.to_ascii_lowercase().to_string();
+        let padded = format!("  {key}\t");
+
+        prop_assert!(is_correct(&correct, &lower, &QuestionType::Single));
+        prop_assert!(is_correct(&correct, &padded, &QuestionType::Single));
+        prop_assert!(
+            !is_correct(&correct, "", &QuestionType::Single),
+            "空选择必须判错"
+        );
+    }
+
+    // 判断题:「真」的多种写法互相等价,「假」的多种写法互相等价,两者不等。
+    #[test]
+    fn judge_verdict_is_invariant_over_truthy_spellings(
+        t in prop::sample::select(TRUE_SPELLINGS),
+        f in prop::sample::select(FALSE_SPELLINGS),
+    ) {
+        prop_assert!(is_correct(t, t, &QuestionType::Judge));
+        let padded_true = format!(" {t} ");
+        prop_assert!(is_correct(t, &padded_true, &QuestionType::Judge));
+        prop_assert!(is_correct(f, f, &QuestionType::Judge));
+        let padded_false = format!(" {f} ");
+        prop_assert!(is_correct(f, &padded_false, &QuestionType::Judge));
+        prop_assert!(
+            !is_correct(t, f, &QuestionType::Judge),
+            "真与假必须判错 (correct={:?} picked={:?})",
+            &t,
+            &f
+        );
+        prop_assert!(
+            !is_correct(f, t, &QuestionType::Judge),
+            "假与真必须判错 (correct={f:?} picked={t:?})"
+        );
+    }
+    }
+}

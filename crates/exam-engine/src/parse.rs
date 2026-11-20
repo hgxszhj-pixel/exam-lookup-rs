@@ -550,3 +550,156 @@ mod tests {
         assert!(matches!(owned, Cow::Owned(_)));
     }
 }
+
+/// T11:纯函数的 property-based 测试(proptest)。
+///
+/// 表驱动用例钉的是**已知输入**;property 钉的是**形状** ——
+/// 「`norm` 幂等」「`stem_of` 只切不写」「`cjk_expand` 只插空格不丢字」这些性质
+/// 一旦被破坏,表驱动用例大概率还是绿的(它们只覆盖了作者当时想到的输入)。
+///
+/// 生成的文本刻意混了**会触发 `stem_of` 两条分支**的字符:
+/// 空括号占位(`( )` / `（ ）`)与选项前缀(`A.` / `A、` / `A．`)。
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 测试字母表:ASCII 字母数字 + 真语料里的 CJK + 各类标点/空白。
+    ///
+    /// 覆盖了 `PUNCT_CHARS` 里的每一类(全角/半角标点、成对括号、引号、
+    /// 破折号、斜杠、反斜杠)以及 `stem_of` 的两个切分标记,
+    /// 还带上了 unicode61 会当成「词字符」但 `is_cjk` 不算的 ASCII 字母数字。
+    const ALPHABET: &[char] = &[
+        // ASCII 字母数字(unicode61 的词字符)
+        'a', 'b', 'z', 'A', 'B', 'Z', '0', '9', // 真语料里常见的 CJK
+        '中', '国', '网', '络', '安', '全', '文', '本', '题', '干', '什', '么',
+        // 空白(ASCII / 全角 / NBSP —— NBSP 只有 `is_whitespace` 认)
+        ' ', '\t', '\n', '\u{3000}', '\u{00A0}', // 标点(全角 + 半角)
+        '，', '。', '、', '；', '：', '（', '）', '(', ')', '?', '!', '-', '_', '/', '\\', '"',
+        '\'',
+        // `PUNCT_CHARS` 之外的「词字符」(unicode61 会把它们粘进 token)
+        '%', '*', '+', '=', '~', '^', '{', '}', '$', '#', '@', '&', '`', '<', '>', '|', '[', ']',
+        ';', ',', '.',
+    ];
+
+    /// 任意文本(0..40 字符)。
+    fn any_text() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(ALPHABET), 0..40)
+            .prop_map(|cs| cs.into_iter().collect())
+    }
+
+    /// 只留 CJK 字符 —— 「不许丢 CJK」这类断言的对照基准。
+    fn cjk_only(s: &str) -> String {
+        s.chars().filter(|c| is_cjk(*c)).collect()
+    }
+
+    // `norm` 幂等:归一化两次与一次同值。
+    //
+    // 为什么重要:`norm` 的产物写进 `q.nq` / `q.nqstem` 两列,而 Python 端
+    // `lookup()` 用 `norm(question) == r[4]` 做**精确命中**。
+    // `norm` 一旦不幂等,同一个库在两套系统里算出的 `nq` 就可能对不上 →
+    // 精确命中全落空,而且**不报任何错**(静默查不到)。
+    proptest! {
+    #[test]
+    fn norm_is_idempotent(s in any_text()) {
+        let once = norm(&s);
+        prop_assert_eq!(norm(&once), once, "norm 必须幂等 (s={:?})", &s);
+    }
+
+    // `norm` 一个 CJK 字符都不吃。
+    //
+    // `norm` 只删标点与空白;CJK 是「词字符」,必须原样留下 ——
+    // 少一个字,精确命中就成了「另一个字」的命中。
+    #[test]
+    fn norm_never_drops_cjk_chars(s in any_text()) {
+        prop_assert_eq!(
+            cjk_only(&norm(&s)),
+            cjk_only(&s),
+            "norm 不许吃 CJK 字符 (s={:?})",
+            &s
+        );
+    }
+
+    // `cjk_expand` **只插空格**:去掉所有空格后与原文逐字相等。
+    //
+    // 这条比「不丢 CJK」更强 —— 它同时保证「不丢任何字符」和「不改写任何字符」。
+    // `cjk_expand` 的产物是 FTS 索引里的内容,改写 = 索引内容与 Python 端对不上。
+    #[test]
+    fn cjk_expand_only_inserts_separators(s in any_text()) {
+        prop_assert_eq!(
+            cjk_expand(&s).replace(' ', ""),
+            s.replace(' ', ""),
+            "cjk_expand 只许插空格,不许改写/丢字符 (s={:?})",
+            &s
+        );
+    }
+
+    // `cjk_expand` 一个 CJK 字符都不丢(数量与顺序都不变)。
+    //
+    // CJK 逐字 token 是 FTS5 命中中文题的唯一途径;
+    // 少插/少留一个字 → 那道题**永远搜不到**(FTS 不报错,只是 0 命中)。
+    #[test]
+    fn cjk_expand_never_drops_cjk_chars(s in any_text()) {
+        prop_assert_eq!(
+            cjk_only(&cjk_expand(&s)),
+            cjk_only(&s),
+            "cjk_expand 不许丢 CJK 字符 (s={:?})",
+            &s
+        );
+    }
+
+    // `cjk_expand` 幂等:第二次不再插空格。
+    //
+    // 第一遍已经把相邻的 CJK 用空格隔开,第二遍不该再插 ——
+    // 否则索引里的文本会被越插越稀,和查询侧(`build_fts_term`)对不上。
+    #[test]
+    fn cjk_expand_is_idempotent(s in any_text()) {
+        let once = cjk_expand(&s);
+        prop_assert_eq!(cjk_expand(&once), once, "cjk_expand 必须幂等 (s={:?})", &s);
+    }
+
+    // `stem_of` **只切不写**:结果一定是「去首尾空白后的原文」的前缀。
+    //
+    // 这条比「幂等」更本质:`stem_of` 的职责是「剥掉选项块,只留题干」,
+    // 它只允许**截断**,不允许改写/新增字符。
+    // 一旦它开始改写 CJK(做繁简转换、删标点、折全角),
+    // `nqstem` 列就会与 Python 端对不上 → 精确命中静默落空。
+    //
+    // 注:`stem_of` **不幂等**(见 R-033)—— 因为它忠实复刻了 Python 端
+    // `solve.py::stem_of` 的分支逻辑(「先切空括号,若没切掉实质内容再切选项前缀」),
+    // 修幂等就得改语义 → 跨语言契约会被打破,故不在这里断言幂等。
+    #[test]
+    fn stem_of_only_cuts_never_rewrites(s in any_text()) {
+        let stem = stem_of(&s);
+        let trimmed = stem.trim();
+        prop_assert_eq!(trimmed, stem.as_str(), "stem_of 的结果不该带首尾空白 (s={:?})", &s);
+        prop_assert!(
+            s.trim_start().starts_with(&stem),
+            "stem_of 必须只是原文的前缀,不能改写内容 (s={:?} stem={:?})",
+            &s,
+            &stem
+        );
+    }
+
+    // `stem_of` 保留的那段里,CJK 内容与原文**逐字一致**。
+    //
+    // 「不许改写」的 CJK 版本:切归切,但留下的每个 CJK 字必须原样保留
+    // (不能被折叠、替换、丢字)。
+    #[test]
+    fn stem_of_preserves_cjk_content_of_kept_prefix(s in any_text()) {
+        let stem = stem_of(&s);
+        let kept: String = s
+            .trim_start()
+            .chars()
+            .take(stem.chars().count())
+            .collect();
+        prop_assert_eq!(
+            cjk_only(&stem),
+            cjk_only(&kept),
+            "stem_of 保留段的 CJK 内容必须与原文逐字一致 (s={:?} stem={:?})",
+            &s,
+            &stem
+        );
+    }
+    }
+}
