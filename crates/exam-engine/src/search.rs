@@ -115,7 +115,7 @@ pub fn search(conn: &Connection, q: &SearchQuery) -> Result<Vec<SearchHit>> {
     }
 
     // 1. 先尝试 stem 精确(对齐 Python `nqstem` 字段)
-    if let Some(hit) = try_stem_exact(conn, raw_text)? {
+    if let Some(hit) = try_stem_exact(conn, q)? {
         return Ok(vec![hit]);
     }
 
@@ -129,16 +129,25 @@ pub fn search(conn: &Connection, q: &SearchQuery) -> Result<Vec<SearchHit>> {
     try_like(conn, q)
 }
 
-fn try_stem_exact(conn: &Connection, text: &str) -> Result<Option<SearchHit>> {
-    let stem = norm(&stem_of(text));
+/// 题干精确命中(`nqstem = ?`)。
+///
+/// **bank 过滤必须在这里生效**:精确命中是检索的**第一条**路径,一旦它忽略
+/// `--bank`,`search --bank a` 就会返回**别的 bank** 的那道同题干题 ——
+/// 而且它比 FTS/LIKE 更早命中,用户看到的就是一条完全不属于所选 bank 的结果。
+fn try_stem_exact(conn: &Connection, q: &SearchQuery) -> Result<Option<SearchHit>> {
+    let stem = norm(&stem_of(&q.text));
     if stem.is_empty() {
         return Ok(None);
     }
     let mut stmt = conn
-        .prepare_cached("SELECT id, src, question, answer FROM q WHERE nqstem = ? LIMIT 1")
+        .prepare_cached(
+            "SELECT id, src, question, answer FROM q \
+             WHERE nqstem = ? AND (? IS NULL OR src = ?) LIMIT 1",
+        )
         .map_err(|e| EngineError::other(format!("prepare stem exact: {e}")))?;
+    let bank = q.bank_filter.as_deref();
     let mut rows = stmt
-        .query(params![stem])
+        .query(params![stem, bank, bank])
         .map_err(|e| EngineError::other(format!("query stem exact: {e}")))?;
     if let Some(row) = rows
         .next()
@@ -262,13 +271,14 @@ fn try_fts_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
         .prepare(
             "SELECT card.id, card.src, card.title, card.body, card.source_note, bm25(card_fts) \
              FROM card_fts JOIN card ON card.rowid = card_fts.rowid \
-             WHERE card_fts MATCH ? \
+             WHERE card_fts MATCH ? AND (? IS NULL OR card.src = ?) \
              ORDER BY bm25(card_fts) LIMIT ?",
         )
         .map_err(|e| EngineError::other(format!("prepare fts card: {e}")))?;
     let mapper = map_card_hit(MatchKind::Fts);
+    let bank = q.bank_filter.as_deref();
     let mut rows = stmt
-        .query(params![fts_term, q.limit as i64])
+        .query(params![fts_term, bank, bank, q.limit as i64])
         .map_err(|e| EngineError::other(format!("query fts card: {e}")))?;
     let mut out = Vec::new();
     while let Some(row) = rows
@@ -289,13 +299,15 @@ fn try_like_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     let mut stmt = conn
         .prepare(&format!(
             "SELECT id, src, title, body, source_note, {LIKE_FALLBACK_SCORE} FROM card \
-             WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' \
+             WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') \
+               AND (? IS NULL OR src = ?) \
              ORDER BY length(title) LIMIT ?"
         ))
         .map_err(|e| EngineError::other(format!("prepare like card: {e}")))?;
     let mapper = map_card_hit(MatchKind::Like);
+    let bank = q.bank_filter.as_deref();
     let mut rows = stmt
-        .query(params![like_pat, like_pat, q.limit as i64])
+        .query(params![like_pat, like_pat, bank, bank, q.limit as i64])
         .map_err(|e| EngineError::other(format!("query like card: {e}")))?;
     let mut out = Vec::new();
     while let Some(row) = rows
@@ -509,6 +521,81 @@ mod tests {
         assert!(hits.iter().all(|h| h.src == "a"));
     }
 
+    /// 两个 bank,各有一道**独有**的题。
+    ///
+    /// `stem_exact` 走的是 `nqstem = ?`,它比 FTS/LIKE **更早**命中,
+    /// 所以它必须**自己**尊重 bank 过滤 —— 精确命中一旦忽略 `--bank`,
+    /// 用户看到的第一条结果就来自另一个 bank。
+    ///
+    /// 两道题**题干不同**是刻意的:这样「过滤后不该看到另一道题」是**确定的**
+    /// 断言(不依赖 `LIMIT 1` 撞上哪一行),测试才真的咬得住契约。
+    fn two_banks_distinct_stems_fixture() -> Connection {
+        let dir = tempfile::tempdir().unwrap();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        for (bank, qid, question) in [
+            ("a.json", "a-only", "网络安全部署策略"),
+            ("b.json", "b-only", "锅炉燃烧效率计算"),
+        ] {
+            std::fs::write(
+                banks.join(bank),
+                format!(
+                    r#"{{
+                        "meta": {{"title": "T"}},
+                        "questions": [
+                            {{"id":"{qid}","number":1,"type":"single","question":"{question}","answerKeys":["A"]}}
+                        ]
+                    }}"#
+                ),
+            )
+            .unwrap();
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::index::build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
+        conn
+    }
+
+    /// E-01 回归:`stem_exact` 必须尊重 bank 过滤。
+    ///
+    /// 修复前:`try_stem_exact` 的 SQL 里**没有** bank 条件,于是搜「乙题独有内容」
+    /// 并过滤 `--bank a` 时,精确命中会返回 **bank b** 的那道题
+    /// (审计实测:过滤 'a' 却返回了另一个 bank 的题)。
+    #[test]
+    fn stem_exact_respects_bank_filter() {
+        let conn = two_banks_distinct_stems_fixture();
+
+        // (1) 过滤后**不该**看到另一个 bank 的独有题(修复前这里会返回 1 条)。
+        // 两道题的**字面集合完全不相交** —— 否则 FTS 的 OR 匹配会靠共享 token
+        // 合法命中,断言就不再确定。
+        let leaked = search(
+            &conn,
+            &SearchQuery::new("锅炉燃烧效率计算")
+                .with_bank("a")
+                .with_limit(5),
+        )
+        .unwrap();
+        assert!(
+            leaked.is_empty(),
+            "过滤到 bank 'a' 时不该命中 bank 'b' 的题,实际:{:?}",
+            leaked.iter().map(|h| h.src.as_str()).collect::<Vec<_>>()
+        );
+
+        // (2) 过滤后该 bank's 自己的题**必须**命中(防止「过滤太狠,啥都搜不到」)。
+        let own = search(
+            &conn,
+            &SearchQuery::new("网络安全部署策略")
+                .with_bank("a")
+                .with_limit(5),
+        )
+        .unwrap();
+        assert!(!own.is_empty(), "过滤到 bank 'a' 应有命中");
+        assert!(
+            own.iter().all(|h| h.src == "a"),
+            "命中必须全来自 bank 'a',实际:{:?}",
+            own.iter().map(|h| h.src.as_str()).collect::<Vec<_>>()
+        );
+    }
+
     /// 两个 bank 用同一批 question id(真实数据:1768 题里 129 个 id 跨 bank 重复)。
     fn cross_bank_fixture() -> Connection {
         let dir = tempfile::tempdir().unwrap();
@@ -670,6 +757,54 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    /// 两个 crawl 文件,各含一张**同名**卡片。
+    ///
+    /// 卡片检索的 bank 过滤(`with_bank`)必须生效 —— 卡片没有题干精确命中,
+    /// 所以过滤只可能在 FTS / LIKE 两条路径上生效。
+    fn two_card_sources_fixture() -> Connection {
+        let dir = tempfile::tempdir().unwrap();
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&crawl).unwrap();
+        for name in ["甲-问答.json", "乙-问答.json"] {
+            std::fs::write(
+                crawl.join(name),
+                r#"{
+                    "questions": [
+                        {"num": 1, "q": "什么是网络安全", "a": "网络系统的防护"}
+                    ]
+                }"#,
+            )
+            .unwrap();
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::index::build_with_source(
+            &mut conn,
+            &crate::source::crawl_cards::CrawlCardsSource,
+            dir.path(),
+        )
+        .unwrap();
+        conn
+    }
+
+    /// E-02 回归:卡片检索必须尊重 bank 过滤。
+    ///
+    /// 修复前:`try_fts_card` / `try_like_card` 的 SQL 里**没有** `src` 条件,
+    /// `with_bank` 对卡片是**空操作**(审计实测:过滤后仍返回另一个来源的卡片)。
+    #[test]
+    fn card_search_respects_bank_filter() {
+        let conn = two_card_sources_fixture();
+        let q = SearchQuery::new("网络安全")
+            .with_bank("甲-问答")
+            .with_limit(5);
+        let hits = search_cards(&conn, &q).unwrap();
+        assert!(!hits.is_empty(), "过滤到 甲-问答 应有命中");
+        assert!(
+            hits.iter().all(|h| h.src == "甲-问答"),
+            "命中必须全来自 甲-问答,实际:{:?}",
+            hits.iter().map(|h| h.src.as_str()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
