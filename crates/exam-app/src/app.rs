@@ -96,6 +96,3 @@ code, pre {
 }
 hr { border: none; border-top: 1px solid var(--border); }
 "#;
-
-#[allow(unused_imports)]
-use AppState as _;

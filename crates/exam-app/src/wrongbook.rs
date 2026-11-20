@@ -47,7 +47,7 @@ impl WrongBook {
     ) -> Result<(), String> {
         let qid = question_id.into();
         let my = my_answer.into();
-        let now = crate::state::now_secs();
+        let now = exam_engine::now_secs();
         if let Some(existing) = self.entries.iter_mut().find(|e| e.question_id == qid) {
             existing.my_answer = my;
             existing.timestamp = now;
@@ -149,16 +149,6 @@ impl WrongBookStore {
             .read()
             .map(|b| b.entries().to_vec())
             .unwrap_or_default()
-    }
-
-    #[allow(dead_code)] // 留作未来 GUI 进度条 / header 角标
-    pub fn len(&self) -> usize {
-        self.inner.read().map(|b| b.entries().len()).unwrap_or(0)
-    }
-
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     pub fn add(&self, qid: &str, src: &str, question: &str, my_answer: &str) -> Result<(), String> {

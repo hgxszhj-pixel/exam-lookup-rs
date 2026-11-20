@@ -11,14 +11,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// 当前 Unix 秒数。
-pub fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
     Light,
@@ -145,7 +137,9 @@ fn default_settings_path() -> PathBuf {
 ///
 /// **没有 `Loading` 变体** —— `ui/{ask,shell,settings}.rs` 对本枚举做**穷尽匹配**
 /// (无 `_` 兜底臂),加变体 = 那三个文件编译不过,而它们不归本文件所有。
-/// 「加载中」改用 [`AppState::loading`] 这个独立标志表达(见 R-025 报告)。
+/// 「加载中」曾用独立的 `AppState::loading` 标志表达(见 R-025 报告),但该标志
+/// **只写不读**(没有任何 UI 读它),已在 R-035 报告中作为死代码删除 ——
+/// 目前 `DbStatus` **没有**任何「加载中」状态表达。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum DbStatus {
     #[default]
@@ -198,12 +192,6 @@ pub struct AppState {
     pub db: Arc<Mutex<Option<Connection>>>,
     pub wrong_book: WrongBookStore,
     pub db_status: Arc<RwLock<DbStatus>>,
-    /// **加载中**标志(重建/建库进行中)。
-    ///
-    /// `DbStatus` 加 `Loading` 变体会打破 `ui/{ask,shell,settings}.rs` 的穷尽匹配,
-    /// 而那三个文件不归本文件所有 —— 所以"加载中"用独立标志表达。
-    /// UI 读 [`AppState::is_loading`] 即可显示 spinner/"加载中…"。
-    pub loading: Arc<AtomicBool>,
     /// Phase M:防并发 rebuild — 用户点按钮 + watcher 线程 + bootstrap 同时只一个跑。
     pub rebuild_lock: Arc<Mutex<()>>,
     /// watcher 消费线程的**当前代**(`None` = 未启动)。见 [`WatcherSlot`]:停止是**代际独立**的。
@@ -284,7 +272,6 @@ impl AppState {
             db,
             wrong_book,
             db_status: Arc::new(RwLock::new(status)),
-            loading: Arc::new(AtomicBool::new(false)),
             rebuild_lock,
             watcher,
             watcher_enabled,
@@ -331,16 +318,6 @@ impl AppState {
         })
     }
 
-    #[allow(dead_code)] // 留作未来 GUI:目前**没有**调用方(ui/ 直接用 `conn()`)
-    pub fn with_conn<F, R>(&self, f: F) -> Result<R, String>
-    where
-        F: FnOnce(&Connection) -> R,
-    {
-        let guard = self.db.lock().map_err(|e| e.to_string())?;
-        let conn = guard.as_ref().ok_or_else(|| "DB 未就绪".to_string())?;
-        Ok(f(conn))
-    }
-
     /// 不可变访问 Connection(&Connection)。失败 → String。
     pub fn conn(&self) -> Result<std::sync::MutexGuard<'_, Option<Connection>>, String> {
         self.db.lock().map_err(|e| e.to_string())
@@ -352,12 +329,6 @@ impl AppState {
             .read()
             .map(|s| s.clone())
             .unwrap_or(DbStatus::Unloaded)
-    }
-
-    /// 是否正在重建/加载(UI 显示"加载中…")。
-    #[allow(dead_code)] // ui/ 尚未接入(DbStatus 加 Loading 变体会打破 ui 的穷尽匹配)
-    pub fn is_loading(&self) -> bool {
-        self.loading.load(Ordering::Relaxed)
     }
 
     /// 从 `data_root`(bank JSON + crawl 目录)重建索引到 `db_path`。
@@ -381,10 +352,7 @@ impl AppState {
             .rebuild_lock
             .try_lock()
             .map_err(|_| RebuildError::RebuildInProgress)?;
-        // 标记"加载中"(UI 显示 spinner/"加载中…")
-        self.loading.store(true, Ordering::Relaxed);
         let out = self.rebuild_and_swap(data_root, db_path);
-        self.loading.store(false, Ordering::Relaxed);
         if let Err(e) = &out {
             if let Ok(mut s) = self.db_status.write() {
                 *s = DbStatus::Error(e.to_string());
