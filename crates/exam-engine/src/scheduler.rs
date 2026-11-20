@@ -184,7 +184,14 @@ impl Scheduler {
                 }
                 Ok(None) => SourcePlan {
                     index: i,
-                    due: true,
+                    // 「没有缓存条目」**不等于**「该重新加载」。
+                    // 缓存写失败时(load 成功、写 cache 失败),store 里没有条目,
+                    // 但 `last_run` 刚被刷新 —— 若这里无条件 `due: true`,
+                    // 这个 source 就会**每个 tick** 重载一次,`Interval` 档位
+                    // 被彻底绕过(审计实测:`Interval::Slow` 也是每 tick 重载)。
+                    // 退回 interval 节奏:`last_run` 为 None(从没跑过)时
+                    // `lr_due` 仍是 true,首次加载不受影响。
+                    due: lr_due,
                     cache_error: None,
                 },
                 Err(err) => {
@@ -464,6 +471,61 @@ mod tests {
 
     fn dummy_root() -> PathBuf {
         PathBuf::from("/tmp")
+    }
+
+    /// E-03 回归:缓存写失败时,source **不得**每 tick 重载。
+    ///
+    /// 复现路径:load 成功但写 cache 失败 → store 里没有条目,
+    /// 而 `last_run` 已被刷新。下一 tick 若判成 due,这个 source 就会
+    /// 每 tick 重载一次,`Interval` 档位(=节流间隔)被彻底绕过。
+    ///
+    /// 修复前:`Ok(None)` 分支无条件 `due: true` ⇒ 第二次 tick 又 load 了一次。
+    #[test]
+    fn missing_cache_entry_does_not_bypass_the_interval() {
+        let counter = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        let source = counting_source("e03-src", Interval::Slow, counter);
+        let store = Arc::new(Mutex::new(CacheStore::open_in_memory().unwrap()));
+        let mut sched = Scheduler::new(store.clone());
+        sched.register(source);
+
+        let t0 = 1_000_000i64;
+        let first = sched.tick(&dummy_root(), t0);
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "第一次 tick 应加载一次"
+        );
+        assert!(!first[0].skipped, "第一次 tick 不该跳过");
+
+        // 模拟「缓存写丢失」:把刚写进去的条目删掉(store 里就没有条目了),
+        // 但 `last_run` 仍在 t0 —— 这正是写 cache 失败后的状态。
+        store.lock().unwrap().delete(source.id()).unwrap();
+
+        // 距上次 load 才 1 秒,而 `Interval::Slow` 是 3600 秒 ⇒ 不该重载。
+        // 「不 due」这一轮**不产生任何 outcome**(tick 只为跑过的 source 记一条)。
+        let second = sched.tick(&dummy_root(), t0 + 1);
+        assert!(
+            second.is_empty(),
+            "间隔未到时不该有任何 outcome(=没跑);实际:{:?}",
+            second
+                .iter()
+                .map(|o| (o.source_id.as_str(), o.skipped, o.error.as_deref()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "间隔未到时不得重新 load(source 被每 tick 重载了)"
+        );
+
+        // 间隔到了之后仍要能正常刷新(别把修复做成「永不刷新」)。
+        let third = sched.tick(&dummy_root(), t0 + Interval::Slow.as_secs() as i64 + 1);
+        assert!(!third[0].skipped, "间隔到了应重新加载");
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "间隔到了应恰好再加载一次"
+        );
     }
 
     #[test]

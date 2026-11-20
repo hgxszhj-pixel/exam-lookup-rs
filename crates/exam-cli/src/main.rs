@@ -236,6 +236,17 @@ fn build_index(data_root: &Path, out: &Path, rebuild: bool) -> Result<()> {
         stats.questions,
         stats.errors
     );
+    // **索引里一道题都没有 = 这个命令没干成活** —— 必须非零退出。
+    // 否则 `exam-cli index … && exam-cli search …` 这种串联会在空索引上
+    // 判定「成功」(审计实测:源全炸时打印「5 bank, 0 题, 1 错误」,退出码仍是 0)。
+    if stats.questions == 0 {
+        return Err(anyhow::anyhow!(
+            "索引为空:{} 个 bank、{} 题、{} 个错误 —— 没建出可检索的内容",
+            stats.banks,
+            stats.questions,
+            stats.errors
+        ));
+    }
     Ok(())
 }
 
@@ -418,6 +429,21 @@ fn run_tick(cache: &Path, data_root: &Path) -> Result<()> {
             o.error.as_deref().unwrap_or("")
         );
     }
+    // 有 source 报错 ⇒ 本轮刷新**不完整** ⇒ 非零退出。
+    // (审计实测:两个 source 全炸时退出码仍是 0,`TickOutcome.error`
+    //  这条通道到 CLI 边界又退化成了「只打印」。)
+    let failed: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.error.is_some())
+        .map(|o| o.source_id.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Err(anyhow::anyhow!(
+            "{} 个 source 刷新失败:{}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
     Ok(())
 }
 
@@ -435,5 +461,18 @@ fn run_scheduler(cache: &Path, data_root: &Path, seconds: u64) -> Result<()> {
     });
     let outcomes = sched.run_loop_for(data_root, std::time::Duration::from_secs(seconds), stop);
     println!("run 完成:{} 次 tick outcome", outcomes.len());
+    // 同 `tick`:任何一轮出现 source 错误 ⇒ 非零退出。
+    let failed: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.error.is_some())
+        .map(|o| o.source_id.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Err(anyhow::anyhow!(
+            "{} 条 outcome 带错误(sources:{})",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
     Ok(())
 }

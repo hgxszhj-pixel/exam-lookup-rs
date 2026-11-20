@@ -571,3 +571,93 @@ fn missing_data_root_flag_fails_loudly() {
         "报错应点名出问题的子命令:\n{stderr}"
     );
 }
+
+// ================ 退出码:命令没干成活就不许说成功 ================
+
+/// `index` 在「索引里一道题都没有」时必须**非零退出**。
+///
+/// 修复前:它打印「已构建索引:… (N bank, 0 题, 1 错误)」然后返回 Ok ⇒ 退出码 0。
+/// 于是 `exam-cli index … && exam-cli search …` 这种串联会在**空索引**上判成功
+/// (审计实测:源全炸时退出码仍是 0,后面那次 search「0 命中」也退出 0)。
+#[test]
+fn index_fails_loudly_when_nothing_was_indexed() {
+    let fx = Fixture::new();
+    // banks/ 与 crawl/ 都在,但里面一个文件都没有 ⇒ 两个 source 都「加载成功但零结果」。
+    let db = fx.root().join("q.db");
+    let output = fx.run(&[
+        "--data-root",
+        fx.root().to_str().expect("utf8 path"),
+        "index",
+        "--out",
+        db.to_str().expect("utf8 path"),
+        "--rebuild",
+    ]);
+    assert!(
+        !output.status.success(),
+        "索引为空时必须非零退出;stdout={}",
+        stdout_of(&output)
+    );
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("索引为空"),
+        "报错应说明索引是空的:\n{stderr}"
+    );
+}
+
+/// 正常情况下 `index` 必须仍然是 0 退出(别把上面的修复做成「永远失败」)。
+#[test]
+fn index_succeeds_on_a_real_bank() {
+    let fx = Fixture::new();
+    fx.write_good_bank();
+    let db = fx.root().join("q.db");
+    let output = fx.run(&[
+        "--data-root",
+        fx.root().to_str().expect("utf8 path"),
+        "index",
+        "--out",
+        db.to_str().expect("utf8 path"),
+        "--rebuild",
+    ]);
+    assert!(
+        output.status.success(),
+        "有正常题库时应成功退出;stderr={}",
+        stderr_of(&output)
+    );
+    assert!(
+        stdout_of(&output).contains("2 题"),
+        "stdout 应报告题数:\n{}",
+        stdout_of(&output)
+    );
+}
+
+/// `tick` 在 source 刷新失败时必须**非零退出**。
+///
+/// 修复前:`TickOutcome.error` 只被打印进表格,函数照样返回 Ok ⇒
+/// 两个 source 全炸时退出码仍是 0(R-027 刚把这条通道从「静默」改成「可上报」,
+/// 到 CLI 边界又退化成了「只打印」)。
+#[test]
+fn tick_fails_loudly_when_a_source_fails() {
+    let dir = TempDir::new().expect("tempdir");
+    // 空目录:没有 banks/ 也没有 crawl/ ⇒ 两个 source 都是 source 级失败。
+    let cache = dir.path().join("cache.db");
+    let output = run_cli(
+        &[
+            "--data-root",
+            dir.path().to_str().expect("utf8 path"),
+            "tick",
+            "--cache",
+            cache.to_str().expect("utf8 path"),
+        ],
+        None,
+    );
+    assert!(
+        !output.status.success(),
+        "source 全炸时 tick 必须非零退出;stdout={}",
+        stdout_of(&output)
+    );
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("刷新失败"),
+        "报错应说明有 source 刷新失败:\n{stderr}"
+    );
+}

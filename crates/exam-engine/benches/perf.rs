@@ -370,6 +370,29 @@ fn build_index(bencher: Bencher) {
         let fx = Fixture::new();
         bencher.bench(|| divan::black_box(op_or_fail("build_index", || op_build_index(&fx))));
         BUILD_INDEX_GATE.call_once(|| {
+            // 自证路径:这个 bench 必须真的建出了**完整的**索引 ——
+            // 否则它量的和名字对不上。审计发现:`build_index` 是本文件里唯一
+            // 不断言 `BuildStats` 的 bench,而 `index.rs` 只在「一个 bank 都没进来」
+            // 时才判整体失败 ⇒ 索引空掉时 rebuild 反而**变快**,p25 从 ~20 ms 塌到
+            // ~1 ms,门禁会刷绿(`✓ p25 1.023 ms ≤ 21.000 ms`)而索引里一道题都没有。
+            let Some(stats) = op_or_fail("build_index 自证", || op_build_index(&fx)) else {
+                return;
+            };
+            // 期望值直接来自 fixture:`write_bank_json` 写 BANK_QUESTION_COUNT + 1 道
+            // (多一道带 ASCII 标点的题),`write_crawl_json` 写 CARD_QUESTION_COUNT 张卡,
+            // 各一个 bank ⇒ 2 个 bank。
+            let expected_questions = BANK_QUESTION_COUNT + 1;
+            if stats.banks != 2
+                || stats.questions != expected_questions
+                || stats.cards != CARD_QUESTION_COUNT
+                || stats.errors != 0
+            {
+                fail(format!(
+                    "build_index 自证失败:期望 2 bank / {expected_questions} 题 / \
+                     {CARD_QUESTION_COUNT} 卡 / 0 错误,实际 {} bank / {} 题 / {} 卡 / {} 错误",
+                    stats.banks, stats.questions, stats.cards, stats.errors
+                ));
+            }
             gate(&BUILD_INDEX, measure_ms(|| op_build_index(&fx)));
         });
     });
