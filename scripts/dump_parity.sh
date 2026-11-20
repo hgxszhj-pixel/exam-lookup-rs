@@ -39,7 +39,29 @@ echo "[2/4] Python dump ..."
 python3 "$SCRIPT_DIR/dump_banks.py" "$PY_ROOT/banks" "$PY_DUMP"
 
 echo "[3/4] Rust dump ..."
-( cd "$SCRIPT_DIR/.." && cargo run -q --bin exam-cli -- --data-root "$PY_ROOT" dump "$RUST_DUMP" )
+RUST_STDERR="$TMP_DIR/rust_dump.stderr"
+# stderr 先落盘再回显 —— 下面要按它判定「Rust 侧跳过了文件」。
+if ! ( cd "$SCRIPT_DIR/.." && cargo run -q --bin exam-cli -- --data-root "$PY_ROOT" dump "$RUST_DUMP" ) 2> "$RUST_STDERR"; then
+    cat "$RUST_STDERR" >&2
+    echo "❌ parity FAIL:Rust dump 失败(见上方 stderr)" >&2
+    exit 1
+fi
+cat "$RUST_STDERR" >&2
+# C-01(2026-11-20):Rust 侧**跳过文件** ⇒ 语料不完整 ⇒ 判红。
+#
+# 旧实现只把 Rust 的 stderr 打给眼睛看,判绿与否只看 parity_check.py 的退出码 ——
+# 而两侧共享同一套「坏文件就跳过」的语义(见 dump_banks.py 的说明),
+# 于是「整个题库读不出来」恰好是门禁抓不到的那类回归:
+# 实测截断一个 bank 文件(1768 → 1718 题)后,门禁仍输出「✅ parity OK」/ rc=0。
+#
+# 只匹配**文件级**跳过(`! 跳过 <path>`):整个 source 加载失败(Rust 侧会直接非零退出)
+# 由上面的分支兜住,不会重复判红。
+if grep -q '^! 跳过 ' "$RUST_STDERR"; then
+    echo "--- Rust 侧跳过的文件 ---" >&2
+    grep '^! 跳过 ' "$RUST_STDERR" >&2
+    echo "❌ parity FAIL:Rust 侧跳过题库文件 —— 语料不完整,门禁必须判红" >&2
+    exit 1
+fi
 
 echo "[4/4] 题目级比较 ..."
 set +e

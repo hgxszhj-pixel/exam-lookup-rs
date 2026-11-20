@@ -47,6 +47,7 @@ def main() -> int:
 
     out_obj = {}
     total = 0
+    parse_failures = []
     for path in sorted(root.glob("*.json")):
         name = path.name
         if name.startswith("answers_"):
@@ -57,7 +58,17 @@ def main() -> int:
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            # C-01(2026-11-20):解析失败**不许静默跳过**。
+            #
+            # 旧实现在这里是 `continue`,而 Rust 侧对同一个坏文件也是「跳过并留痕」
+            # —— 两侧共享同一套「坏文件就跳过」的语义 ⇒ **语料级的回归被两侧同步吞掉**。
+            # 实测:把一个 bank 文件截断(1768 → 1718 题),parity 门禁照样输出
+            # 「✅ parity OK」/ rc=0 —— 而门禁的唯一价值恰恰是
+            # 「Rust 侧没有比 Python 侧少东西」。
+            #
+            # 所以这里必须**非零退出**:坏语料直接判红,而不是两侧一致地少一块。
+            parse_failures.append((name, f"{type(exc).__name__}: {exc}"))
             continue
         meta = data.get("meta") or {}
         questions = []
@@ -90,6 +101,15 @@ def main() -> int:
         "schema": "v1",
         "generated": datetime.datetime.now().isoformat(timespec="seconds"),
     }
+    if parse_failures:
+        # 先报清楚,再失败 —— 不落盘半份 dump(免得被下一次运行当成上次的残留)。
+        print(
+            f"dump_banks: {len(parse_failures)} 个题库文件解析失败 —— 语料不完整,门禁必须判红:",
+            file=sys.stderr,
+        )
+        for name, why in parse_failures:
+            print(f"  ! 解析失败 {name}: {why}", file=sys.stderr)
+        return 1
     out.write_text(json.dumps(out_obj, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"dump_banks: wrote {total} questions to {out}", file=sys.stderr)
     return 0
