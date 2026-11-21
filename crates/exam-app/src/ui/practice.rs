@@ -11,7 +11,7 @@
 
 use crate::state::AppState;
 use dioxus::prelude::*;
-use exam_engine::QuestionType;
+use exam_engine::{BankOption, QuestionType};
 use rusqlite::Connection;
 
 /// 一批练习题的条数。
@@ -95,6 +95,12 @@ fn map_practice_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<PracticeQues
         qtype: QuestionType::from_str_loose(
             r.get::<_, Option<String>>(4)?.as_deref().unwrap_or(""),
         ),
+        // 选项文本是 JSON 数组;老库这一列是 NULL ⇒ 解析失败就当「没有选项」,
+        // 由 UI 退回 A/B/C/D 字母(而不是让一整批题读不出来)。
+        options: r
+            .get::<_, Option<String>>(5)?
+            .and_then(|raw| serde_json::from_str::<Vec<BankOption>>(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -108,7 +114,7 @@ fn load_practice_batch(
 ) -> Result<PracticeBatch, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, src, question, answer, type FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2",
+            "SELECT id, src, question, answer, type, options FROM q ORDER BY src, id LIMIT ?1 OFFSET ?2",
         )
         .map_err(|e| format!("prepare 失败:{e}"))?;
     let rows = stmt
@@ -322,16 +328,48 @@ pub fn PracticePage() -> Element {
                     style: "border:1px solid var(--border); border-radius:8px; padding:16px; background:var(--card);",
                     div { style: "color:var(--muted); font-size:12px;", "{q.src} · {q.id}" }
                     h2 { style: "margin:8px 0;", "{q.stem}" }
-                    p { style: "color:var(--muted);", "按 A/B/C/D 选答,点击 提交" }
+                    p {
+                        style: "color:var(--muted);",
+                        if q.options.is_empty() {
+                            "按 A/B/C/D 选答,点击 提交"
+                        } else {
+                            "选择一个答案,点击 提交"
+                        }
+                    }
+                    // 选项:题库里有就用**真实选项文本**(多选题没有文本就没法答);
+                    // 老库/判断题没有选项时才退回 A/B/C/D 字母。
                     div {
-                        style: "display:flex; gap:8px; margin-top:12px;",
-                        for opt in ["A", "B", "C", "D"] {
-                            button {
-                                class: if picked() == Some(opt.to_string()) { "primary" } else { "" },
-                                onclick: move |_| picked.set(Some(opt.to_string())),
-                                "{opt}"
+                        style: if q.options.is_empty() {
+                            "display:flex; gap:8px; margin-top:12px;"
+                        } else {
+                            "display:flex; flex-direction:column; gap:6px; margin-top:12px;"
+                        },
+                        if q.options.is_empty() {
+                            for opt in ["A", "B", "C", "D"] {
+                                button {
+                                    class: if picked() == Some(opt.to_string()) { "primary" } else { "" },
+                                    onclick: move |_| picked.set(Some(opt.to_string())),
+                                    "{opt}"
+                                }
+                            }
+                        } else {
+                            for opt in q.options.iter() {
+                                {
+                                    let key = opt.key.clone();
+                                    let text = opt.text.clone();
+                                    rsx! {
+                                        button {
+                                            class: if picked() == Some(key.clone()) { "primary" } else { "" },
+                                            style: "text-align:left; white-space:normal; padding:8px 10px; line-height:1.5;",
+                                            onclick: move |_| picked.set(Some(key.clone())),
+                                            "{key}. {text}"
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                    div { style: "margin-top:12px;",
                         button {
                             class: "primary",
                             onclick: {
@@ -394,6 +432,12 @@ struct PracticeQuestion {
     stem: String,
     correct: String,
     qtype: QuestionType,
+    /// 题库里的**真实选项**(key + 文本)。
+    ///
+    /// 此前索引层没有这一列 ⇒ 练习页只能渲染写死的 A/B/C/D 字母,
+    /// 而多选题的题干问的是「下列哪项**不包括**」—— 没有选项文本根本没法答
+    /// (2026-11-21 用户截图)。
+    options: Vec<BankOption>,
 }
 
 /// 判题纯函数:按题型语义比较「标准答案」与「用户选择」。
@@ -655,6 +699,7 @@ mod batch_tests {
                 analysis    TEXT,
                 src         TEXT NOT NULL,
                 chapter     TEXT,
+                options     TEXT,
                 PRIMARY KEY (src, id)
             );",
         )
@@ -675,6 +720,52 @@ mod batch_tests {
             rusqlite::params![id, qtype, question, answer, src],
         )
         .expect("插入");
+    }
+
+    /// 选项文本必须**一路带到 UI**(schema 5)。
+    ///
+    /// 此前索引层没有 options 列 ⇒ 练习页只能渲染写死的 A/B/C/D,
+    /// 而多选题问的是「下列哪项**不包括**」—— 没有选项文本根本没法答。
+    #[test]
+    fn practice_batch_carries_the_option_texts() {
+        let conn = fixture_db();
+        conn.execute(
+            "INSERT INTO q (id, type, question, answer, src, options) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                "q-with-opts",
+                "single",
+                "下列哪项不包括",
+                "C",
+                "bankA",
+                r#"[{"key":"A","text":"选项一"},{"key":"C","text":"选项三"}]"#
+            ],
+        )
+        .expect("插入");
+        let batch = load_practice_batch(&conn, 0, 20).expect("取题");
+        assert_eq!(batch.questions.len(), 1);
+        let opts = &batch.questions[0].options;
+        assert_eq!(opts.len(), 2, "两个选项都该带出来");
+        assert_eq!(opts[0].key, "A");
+        assert_eq!(opts[0].text, "选项一");
+        assert_eq!(opts[1].text, "选项三");
+    }
+
+    /// 老库(没有选项 / options 列是 NULL)不能把整批题读挂 ——
+    /// 解析失败就当「没有选项」,UI 退回 A/B/C/D 字母。
+    #[test]
+    fn unparsable_options_fall_back_to_no_options() {
+        let conn = fixture_db();
+        conn.execute(
+            "INSERT INTO q (id, type, question, answer, src, options) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["q-bad-opts", "single", "题干", "A", "bankA", "这不是 JSON"],
+        )
+        .expect("插入");
+        let batch = load_practice_batch(&conn, 0, 20).expect("取题");
+        assert_eq!(batch.questions.len(), 1, "选项坏了不该让整题读不出来");
+        assert!(
+            batch.questions[0].options.is_empty(),
+            "选项解析失败 ⇒ 当作没有选项"
+        );
     }
 
     /// L6:窗口起点必须落在合法范围内,而且**不同种子给出不同起点**

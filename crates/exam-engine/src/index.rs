@@ -23,11 +23,14 @@ use crate::source::{all_sources, LoadIssue, LoadResult};
 /// - v1/v2:初版 —— `q.id TEXT PRIMARY KEY` + 独立的 `q_fts(id UNINDEXED, …)` 表。
 /// - **v3**:P1-1 —— `q` 改复合主键 `(src, id)`;`q_fts` 去掉 `id` 列,改为 **rowid 映射**
 ///   (`q_fts.rowid == q.rowid`),从结构上保证 FTS 与 `q` 一一对应。
+/// - **v5**:`q` 增加 `options` 列(选项文本的 JSON)。此前 `Question.options`
+///   **在索引这一步被丢掉** —— 语料里明明有每个选项的文本(「对涉密数据的管理作了原则规定」…),
+///   但练习页只能渲染写死的 A/B/C/D 字母 ⇒ 多选题**没法答**(2026-11-21 用户截图)。
 ///
 /// 迁移入口:`IndexBuilder::init_schema`。判定依据是**实际表结构**而不是版本号 ——
 /// Python 侧 `kb_db.py::ensure_schema` 踩过这个坑(「旧脚本会把 user_version 写成 2,
 /// 而 questions 表并不存在,纯按版本号就会漏建」)。
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// `q` 表 —— 主键 `(src, id)`。
 ///
@@ -48,6 +51,9 @@ CREATE TABLE IF NOT EXISTS q (
     analysis    TEXT,
     src         TEXT NOT NULL,
     chapter     TEXT,
+    -- 选项文本(JSON 数组:[{"key":"A","text":"…"}])。
+    -- 此前这一列不存在 ⇒ `Question.options` 在建索引时被丢掉,练习页只能显示 A/B/C/D。
+    options     TEXT,
     PRIMARY KEY (src, id)
 )"#;
 
@@ -65,6 +71,9 @@ CREATE TABLE IF NOT EXISTS q_migrate (
     analysis    TEXT,
     src         TEXT NOT NULL,
     chapter     TEXT,
+    -- 选项文本(JSON 数组:[{"key":"A","text":"…"}])。
+    -- 此前这一列不存在 ⇒ `Question.options` 在建索引时被丢掉,练习页只能显示 A/B/C/D。
+    options     TEXT,
     PRIMARY KEY (src, id)
 )"#;
 
@@ -208,6 +217,11 @@ impl IndexBuilder {
         if table_exists(conn, "card")? && !has_column(conn, "card", "source_note")? {
             return Ok(true);
         }
+        // q 缺 `options` 列(schema 5 起)→ 也要迁,
+        // 否则旧库的选项文本永远补不上,练习页只能显示 A/B/C/D(多选题没法答)。
+        if table_exists(conn, "q")? && !has_column(conn, "q", "options")? {
+            return Ok(true);
+        }
         // q_fts / card_fts:旧结构带 `id` 列,新结构只索引文本列
         if table_exists(conn, "q_fts")? && has_column(conn, "q_fts", "id")? {
             return Ok(true);
@@ -231,6 +245,7 @@ impl IndexBuilder {
             .map_err(|e| EngineError::other(format!("begin migrate tx: {e}")))?;
         migrate_q_table(&tx)?;
         migrate_card_table(&tx)?;
+        add_missing_q_options_column(&tx)?;
         rebuild_fts_tables(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| EngineError::other(format!("set user_version: {e}")))?;
@@ -518,14 +533,17 @@ fn insert_load_result(
         // 贵的不是 upsert 本身(去掉 RETURNING 后 upsert 几乎免费),而是 RETURNING:
         // 它让 SQLite 每行多走一条「物化输出行」的路。
         // 代价不划算 —— rowid 用一次主键索引 SELECT 拿回来,几乎免费(实测 +2 ms/400 行)。
+        // 选项文本(JSON)。**此前这一步完全没有** —— `Question.options` 到索引这儿
+        // 就没了,练习页只能渲染写死的 A/B/C/D ⇒ 多选题没法答(schema 5 起补上)。
+        let options_json = serde_json::to_string(&q.options).ok();
         let q_insert = tx.execute(
-            "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, analysis, src, chapter) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, analysis, src, chapter, options) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(src, id) DO UPDATE SET \
                 num = excluded.num, type = excluded.type, question = excluded.question, \
                 nq = excluded.nq, nqstem = excluded.nqstem, answer = excluded.answer, \
                 answerText = excluded.answerText, analysis = excluded.analysis, \
-                chapter = excluded.chapter",
+                chapter = excluded.chapter, options = excluded.options",
             params![
                 q.id.as_str(),
                 q.number.map(|n| n as i64),
@@ -538,6 +556,7 @@ fn insert_load_result(
                 analysis,
                 src,
                 chapter,
+                options_json,
             ],
         );
         if let Err(e) = q_insert {
@@ -685,6 +704,21 @@ struct LegacyQRow {
 /// **救不回来**,只能靠下一次 `rebuild` 从源数据补齐。这里能救的是「还剩的行」:
 /// 换主键、保留数据,并用当前语义重算 `nq` / `nqstem`
 /// (旧值是 `norm` 折叠空格时代的产物,已与 Python 契约不符)。
+/// 旧库补 `options` 列(schema 5)。
+///
+/// 用 `ALTER TABLE … ADD COLUMN` 而不是重建表 —— **加列不丢数据**,
+/// 存量行这一列是 NULL(选项文本只能从源数据重建时才有)。
+/// 「旧库缺 options 列」与「旧库主键不对」是两种情况,后者走 `migrate_q_table`。
+fn add_missing_q_options_column(tx: &Transaction<'_>) -> Result<()> {
+    if !table_exists(tx, "q")? || has_column(tx, "q", "options")? {
+        return Ok(());
+    }
+    tx.execute("ALTER TABLE q ADD COLUMN options TEXT", [])
+        .map_err(|e| EngineError::other(format!("add q.options column: {e}")))?;
+    tracing::info!("q 表补上 options 列(选项文本;存量行为 NULL,重建索引后才有)");
+    Ok(())
+}
+
 fn migrate_q_table(tx: &Transaction<'_>) -> Result<()> {
     if !table_exists(tx, "q")? || pk_is(tx, "q", &["src", "id"])? {
         return Ok(());
@@ -1183,6 +1217,83 @@ mod tests {
             (now_year - 1..=now_year + 1).contains(&year),
             "存的必须是当下的时刻(当前年份 {now_year}),实际:{v}"
         );
+    }
+
+    /// 选项文本必须**活到索引里**(schema 5)。
+    ///
+    /// 此前 `Question.options` 在建索引这一步被丢掉 —— 语料里明明有每个选项的文本,
+    /// 练习页却只能渲染写死的 A/B/C/D ⇒ 多选题没法答(2026-11-21 用户截图)。
+    #[test]
+    fn options_survive_into_the_index() {
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        std::fs::write(
+            banks.join("demo.json"),
+            r#"{
+                "meta": {"title": "示例题库"},
+                "questions": [
+                    {
+                        "id": "demo-1", "number": 1, "type": "single", "typeLabel": "单选",
+                        "question": "下列哪项不包括",
+                        "options": [{"key": "A", "text": "选项一"}, {"key": "B", "text": "选项二"}],
+                        "answerKeys": ["A"], "answerText": ["一"], "analysis": "", "topic": "",
+                        "srcBank": "demo.json"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let mut b = IndexBuilder::open_in_memory().unwrap();
+        b.rebuild(dir.path()).unwrap();
+        let conn = b.connection();
+        let raw: Option<String> = conn
+            .query_row("SELECT options FROM q WHERE id = 'demo-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let raw = raw.expect("options 列应当有值(选项文本不能在建索引时丢掉)");
+        let parsed: Vec<crate::types::BankOption> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.len(), 2, "两个选项都该在");
+        assert_eq!(parsed[0].key, "A");
+        assert_eq!(parsed[0].text, "选项一");
+    }
+
+    /// 旧库(没有 `options` 列)迁移后要**补上这一列** ——
+    /// 否则已经在用旧索引的用户永远看不到选项文本。
+    #[test]
+    fn legacy_db_without_options_column_gets_it_added() {
+        let dir = small_tempdir();
+        let db_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE q (
+                    id TEXT NOT NULL, num INTEGER, type TEXT, question TEXT, nq TEXT, nqstem TEXT,
+                    answer TEXT, answerText TEXT, analysis TEXT, src TEXT NOT NULL, chapter TEXT,
+                    PRIMARY KEY (src, id));
+                 INSERT INTO q VALUES('x1', 1, 'single', '旧题干', '旧nq', '旧nqstem', 'A', '答案', '', 'bankA', '');
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let b = IndexBuilder::open(&db_path).unwrap();
+        b.init_schema().expect("迁移必须成功");
+        let conn = b.connection();
+        let cols: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('q') WHERE name = 'options'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cols, 1, "迁移后 q 表必须有 options 列");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "加列不许丢数据");
     }
 
     #[test]
