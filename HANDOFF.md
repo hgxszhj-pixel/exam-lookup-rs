@@ -13,12 +13,45 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **272 passed** (engine 195 + app 64 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ 268 通读全项目轮 +20(2026-11-20)→ **272 R-040 引擎清理 +4(2026-11-20)** |
+| Tests | **275 passed** (engine 195 + app 67 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ 268 通读全项目轮 +20(2026-11-20)→ 272 R-040 引擎清理 +4(2026-11-20)→ **275 R-047 遗留三项收口 +3(2026-11-21)** |
 | Lint | cargo clippy --workspace --all-targets --locked -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace --locked exit 0 |
 | fmt | `cargo fmt --all -- --check` **exit 0**(⚠️ 2026-11-16 之前**提交态跑不过** —— 旧的 28 个脏文件是 rustfmt 重排,本轮已按 T18 一次性 `cargo fmt --all` 落地) |
 | perf 门禁 | `cargo bench --locked -p exam-engine --bench perf` exit 0;阈值 `build_index` **21.0 ms**(2026-11-16 按本机实测锚点重标定,见 R-022) |
-| 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)** |
+| 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)**;**卡片 0/1278 · 合并答案 0/193** |
+
+## 2026-11-20/21 通读全项目轮 —— 分支与落地方式
+
+**分支**:`audit-2026-11-20`(基线 `blind-spot-hunt-2026-11-16` @ `5e9a845`),31 个 commit,
+**全部 ticket 已落地**(计划文件 `docs/plans/2026-11-20-full-project-audit.md` 的诚实清单已清空)。
+本轮报告:R-032 ~ R-047(13 份)。
+
+**落地需要用户先跑一条命令**:
+
+```bash
+gh auth refresh -h github.com -s workflow     # ← 缺 workflow scope,任何带 CI workflow 的分支都推不上去
+git push origin audit-2026-11-20
+gh pr create --base main --title "通读全项目轮:16 处缺陷修复 + 门禁补强"
+```
+
+**为什么必须先修 token**:`.github/workflows/ci.yml` **只存在于本地分支,远端任何分支都没有它**
+(`git ls-tree origin/main .github/workflows/` 为空)⇒ 推任何带它的分支都会被远端以
+「OAuth App 无 workflow scope」拒掉。`main` 目前的 HEAD 不含该文件,所以**现在**还能推 main ——
+一旦把本分支合进 main,main 也会变得推不上去(直到 scope 修好)。这就是本轮**没有**直接合 main 的原因。
+
+**合 main 时只会有一处冲突**:`CLAUDE.md`(两边都是「新增」)。取**分支那份**(它是按新基线重写的,
+含 275 tests / 9 子命令 / parity 三维度等事实)。其余 87 个文件自动合并。
+
+**本轮修掉的 16 个缺陷**(每个都有「能让它红」的实跑证明):E-01/E-02(bank 过滤失效)· E-03(调度器绕过
+Interval 档位)· E-04(banks 口径不一)· E-05(`last_rebuild_at` 存的不是 ISO-8601)· E-06(时间戳溢出)·
+E-07(`build_with_source` 跳过迁移 → 旧库 0 题却返回 Ok)· E-09/E-10/E-11 · C-01[P0](parity 门禁对
+「整个题库文件读不出来」完全失明)· C-02(CLI 退出码恒 0)· C-03(perf 门禁的 build_index bench 无自证 ⇒
+空索引反而更快、门禁刷绿)· C-04(顺序维度谎报)· T4c(主题下拉框显示旧主题)· N1(`use_navigator()` 在
+onclick 里调)· N2(清空无二次确认 + 写盘失败被吞)· T7/T8(卡片与答案合并第一次有差分覆盖)· T9(召回差分基线)·
+T11(proptest)· T22a/T22b(死代码)· T20/T21(文档漂移两轮)。
+
+**留给用户拍板的 22 条**在计划文件 §5(含 R-033 的 17.5% 影响面与三条修法、stem_exact 遮蔽 1.25%、
+两个超 800 行的脚本)。
 
 ## 已落档阶段
 
