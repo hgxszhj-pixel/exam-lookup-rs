@@ -10,6 +10,12 @@ pub fn Shell(on_help_toggle: EventHandler<MouseEvent>) -> Element {
     let current = use_route::<Route>();
     let state = use_context::<AppState>();
     let status = state.db_status_snapshot();
+    // N1:`use_navigator()` 在**渲染期**取一次,不在 onclick 里取。
+    //
+    // hook 必须在渲染期调用 —— 在事件回调里调它依赖「事件处理时恰好还在该元素的
+    // scope 上」这个隐含前提(Dioxus 0.7 成立,但不是契约)。仓库自己的写法
+    // (`router.rs`)也是在渲染期取。取一次之后闭包捕获它,行为不变但不再脆弱。
+    let nav = use_navigator();
     rsx! {
         header {
             style: "display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--card);",
@@ -29,7 +35,6 @@ pub fn Shell(on_help_toggle: EventHandler<MouseEvent>) -> Element {
                         button {
                             class: if active { "primary" } else { "" },
                             onclick: move |_| {
-                                let nav = use_navigator();
                                 nav.push(target_c.clone());
                             },
                             "{label_s}"

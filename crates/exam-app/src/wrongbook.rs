@@ -180,17 +180,19 @@ impl WrongBookStore {
     }
 
     /// 清空并落盘。失败语义同 [`Self::remove`]。
-    pub fn clear(&self) {
-        let Ok(mut g) = self.inner.write() else {
-            tracing::error!("错题本锁获取失败:clear 未生效");
-            return;
-        };
+    /// 清空错题本(全部条目)。
+    ///
+    /// **返回 `Err` = 写盘失败** —— 此时**内存保持原样**(磁盘与内存一致),
+    /// 调用方**必须**把错误显示给用户:旧实现只 `tracing::error!` 记一笔就返回,
+    /// 于是「写盘失败」在界面上完全看不见 —— 用户以为清空了,其实没有,
+    /// 下次启动条目又回来了(N2)。
+    pub fn clear(&self) -> Result<(), String> {
+        let mut g = self.inner.write().map_err(|e| e.to_string())?;
         let mut next = (*g).clone();
         next.clear();
-        match self.persist(&next, "clear") {
-            Ok(()) => *g = next,
-            Err(e) => tracing::error!(error = %e, "错题本写盘失败:清空未持久化"),
-        }
+        self.persist(&next, "clear")?;
+        *g = next;
+        Ok(())
     }
 
     /// 导出到任意路径。
@@ -476,8 +478,39 @@ mod tests {
         assert_eq!(after_remove.entries().len(), 1);
         assert_eq!(after_remove.entries()[0].question_id, "q2");
 
-        store.clear();
+        store.clear().expect("清空应当成功");
         assert!(WrongBookStore::load_from(path).entries().is_empty());
+    }
+
+    /// N2:清空**写盘失败**时,内存必须保持原样(磁盘与内存一致),而且**必须返回 Err**。
+    ///
+    /// 旧实现只 `tracing::error!` 记一笔就返回 —— 界面完全看不见「没清掉」,
+    /// 用户以为清空了,重启后错题又全回来了。
+    #[test]
+    fn clear_reports_write_failure_and_keeps_memory_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrong.json");
+        let store = WrongBookStore::load_from(path.clone());
+        store.add("q1", "src", "Q?", "A").unwrap();
+
+        // 让后续写盘失败:把所在目录变成**只读** —— 原子写要在同目录建临时文件,
+        // 只读目录下建不了 ⇒ 写盘失败。
+        let original = std::fs::metadata(dir.path()).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(dir.path(), readonly).unwrap();
+
+        let res = store.clear();
+
+        // 先把权限原样改回来,否则 tempdir 清理会失败。
+        std::fs::set_permissions(dir.path(), original).unwrap();
+
+        assert!(res.is_err(), "写盘失败必须返回 Err,不能静默当成功");
+        assert_eq!(
+            store.entries().len(),
+            1,
+            "写盘失败时内存不得被清空(否则与磁盘不一致)"
+        );
     }
 
     #[test]

@@ -10,6 +10,9 @@ pub fn WrongBookPage() -> Element {
     let mut last_export_path = use_signal(|| Option::<String>::None);
     let mut error_msg = use_signal(|| Option::<String>::None);
     let mut refresh = use_signal(|| 0usize);
+    // N2:「全部清空」是**不可撤销**的批量删除 —— 一次误点就抹掉整本错题。
+    // 所以分两步:第一次点只**亮出确认条**,第二次点(确认)才真清。
+    let mut confirm_clear = use_signal(|| false);
 
     rsx! {
         main {
@@ -43,14 +46,49 @@ pub fn WrongBookPage() -> Element {
                 button {
                     class: "danger",
                     disabled: entries.is_empty(),
-                    onclick: {
-                        let state = state.clone();
-                        move |_| {
-                            state.wrong_book.clear();
-                            refresh.set(refresh() + 1);
-                        }
+                    onclick: move |_| {
+                        // 第一步只亮确认条,不清数据。
+                        confirm_clear.set(true);
                     },
                     "全部清空"
+                }
+            }
+            // 确认条:确认 / 取消。数据只在「确认」这一支被清掉。
+            if confirm_clear() {
+                div {
+                    style: "display:flex; align-items:center; gap:8px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--danger); border-radius:8px; background:var(--card);",
+                    span { style: "color:var(--danger);", "确认清空全部错题?此操作不可撤销。" }
+                    span { style: "flex:1;" }
+                    button {
+                        class: "danger",
+                        style: "padding:4px 10px; font-size:12px;",
+                        onclick: {
+                            let state = state.clone();
+                            move |_| {
+                                match state.wrong_book.clear() {
+                                    Ok(()) => {
+                                        error_msg.set(None);
+                                        confirm_clear.set(false);
+                                    }
+                                    // 写盘失败:内存没动(错题还在),但必须让用户知道
+                                    Err(e) => {
+                                        error_msg.set(Some(format!("清空失败:{e}")));
+                                        confirm_clear.set(false);
+                                    }
+                                }
+                                refresh.set(refresh() + 1);
+                            }
+                        },
+                        "确认清空"
+                    }
+                    button {
+                        class: "secondary",
+                        style: "padding:4px 10px; font-size:12px;",
+                        onclick: move |_| {
+                            confirm_clear.set(false);
+                        },
+                        "取消"
+                    }
                 }
             }
             if let Some(p) = last_export_path() {

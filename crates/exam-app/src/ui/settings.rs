@@ -76,6 +76,14 @@ pub fn SettingsPage() -> Element {
                     style: "display:flex; align-items:center; gap:8px;",
                     select {
                         style: "flex:1;",
+                        // T4c:把 select 的**当前值**绑到主题状态上。
+                        //
+                        // 原来只给每个 option 打 `selected:` —— 那是「默认选中」属性。
+                        // 用户点过一次之后,浏览器就不再跟随 `selected` 属性的变化
+                        // (HTML 规范:属性改的是 defaultSelected,不是当前选中项)⇒
+                        // 旁边的「↻」按钮改了主题之后,这个下拉框**还显示旧值**,
+                        // 也就是下拉框在说谎。`value:` 绑状态才是「受控」的写法。
+                        value: theme().as_str(),
                         onchange: move |e| {
                             let next = match e.value().as_str() {
                                 "light" => Theme::Light,
@@ -291,6 +299,38 @@ mod ssr_tests {
             ..Default::default()
         };
         AppState::bootstrap_from(settings)
+    }
+
+    /// T4c:主题下拉框必须**显示当前主题**。
+    ///
+    /// 原来只给每个 option 打 `selected:` —— 那是「默认选中」属性;用户点过一次之后,
+    /// 浏览器就不再跟随 `selected` 的变化(HTML 规范:属性改的是 defaultSelected),
+    /// 于是旁边的「↻」按钮改了主题之后,下拉框还显示旧值 ⇒ 下拉框在说谎。
+    /// 现在 select 的 `value` 绑到主题状态上。
+    #[test]
+    fn theme_select_reflects_the_current_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("test.db"),
+            theme: Theme::Dark,
+            auto_rebuild: false,
+        };
+        let html = render_with_state(AppState::bootstrap_from(settings));
+
+        // 下拉框的当前值必须跟着主题走(不是只在 option 上打 selected)。
+        // 断言要看**select 自己的开标签** —— option 上也有 `value="dark"`,
+        // 断言整段 HTML 会误命中 option(第一版就是这么写成空断言的)。
+        let select_tag = html
+            .split("<select")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .unwrap_or_default();
+        assert!(
+            select_tag.contains(r#"value="dark""#),
+            "下拉框当前值应绑定到主题(不是只在 option 上打 selected):\
+             select 开标签 = {select_tag}\n{html}"
+        );
     }
 
     #[test]

@@ -96,3 +96,37 @@ code, pre {
 }
 hr { border: none; border-top: 1px solid var(--border); }
 "#;
+
+#[cfg(test)]
+mod ssr_tests {
+    //! N1:`use_navigator()` 从 onclick 挪到渲染期之后,Shell 仍要能渲染。
+    //!
+    //! 旧实现只在事件回调里取这个 hook,渲染期根本不调它 —— 所以这条测试在
+    //! 旧实现下**也会绿**(它证明的是「没崩」,不是「行为变了」)。
+    //! 它真正的价值是:hook 挪到渲染期之后,整个 Shell(含导航)仍然渲染得出来 ——
+    //! 也就是「App 起得来」这件事没被这次重构弄坏。
+    use super::*;
+    use crate::state::AppSettings;
+    use dioxus_ssr::render;
+
+    #[test]
+    fn shell_renders_navigation_with_navigator_taken_at_render_scope() {
+        fn harness(state: AppState) -> Element {
+            use_context_provider(|| state);
+            rsx! { Router::<Route> {} }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("test.db"),
+            theme: crate::state::Theme::System,
+            auto_rebuild: false,
+        };
+        let state = AppState::bootstrap_from(settings);
+
+        let mut dom = VirtualDom::new_with_props(harness, state);
+        dom.rebuild_in_place();
+        let html = render(&dom);
+        assert!(html.contains("Practice"), "Shell 应渲染出导航按钮:\n{html}");
+    }
+}
