@@ -13,7 +13,7 @@
 └─────────────┬────────────────────────────────────────────┘
               │ Source::load(path)
 ┌─────────────▼────────────────────────────────────────────┐
-│ exam-engine (lib, 191 tests)                              │
+│ exam-engine (lib, 195 tests)                              │
 │   source/json_banks.rs    inventory 注册                  │
 │   source/crawl_cards.rs   问答 split                       │
 │   index.rs               CREATE 5 tables,跑全量 insert     │
@@ -25,16 +25,16 @@
 ┌──────────────────────────────┬────────────────────────────┐
 │   exam-cli (clap)            │  exam-app (Dioxus 0.7.9)   │
 │   sources/load/index/search/ │  /ask /practice /cards     │
-│   dump/cache/tick/run        │  /wrong /settings          │
-└──────────────────────────────┴────────────────────────────┘
+│   dump/dump-cards/cache/     │  /wrong /settings          │
+│   tick/run                   │                            │
 ```
 
 ## Crate 边界
 
 | Crate | 依赖 | 作用 | 状态 |
 |------|------|------|------|
-| `exam-engine` | rusqlite / serde / inventory / thiserror | 纯数据 lib,无 GUI | ✅ 191 tests |
-| `exam-cli` | exam-engine / clap | CLI 入口 | ✅ 8 个子命令 + 13 条集成测试 |
+| `exam-engine` | rusqlite / serde / inventory / thiserror | 纯数据 lib,无 GUI | ✅ 195 tests |
+| `exam-cli` | exam-engine / clap | CLI 入口 | ✅ 9 个子命令 + 13 条集成测试 |
 | `exam-app` | exam-engine / dioxus 0.7.9 | Dioxus desktop | ✅ 6 个路由页 + 64 条测试 |
 
 ## 模块边界

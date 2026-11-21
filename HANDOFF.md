@@ -13,7 +13,7 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **268 passed** (engine 191 + app 64 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ **268 通读全项目轮 +20(2026-11-20)** |
+| Tests | **272 passed** (engine 195 + app 64 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ 268 通读全项目轮 +20(2026-11-20)→ **272 R-040 引擎清理 +4(2026-11-20)** |
 | Lint | cargo clippy --workspace --all-targets --locked -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace --locked exit 0 |
 | fmt | `cargo fmt --all -- --check` **exit 0**(⚠️ 2026-11-16 之前**提交态跑不过** —— 旧的 28 个脏文件是 rustfmt 重排,本轮已按 T18 一次性 `cargo fmt --all` 落地) |
@@ -67,7 +67,7 @@ crates/exam-app/src/ui/ask.rs          — 查题页(搜索走 SearchExecutor)
 crates/exam-app/src/ui/cards.rs        — 背题页(卡片检索)
 crates/exam-app/src/ui/practice.rs     — 练习页(有序分批 + 判题 + 错题本入库)
 crates/exam-app/src/ui/wrong.rs        — 错题本页
-crates/exam-cli/src/main.rs            — CLI 8 个子命令
+crates/exam-cli/src/main.rs            — CLI 9 个子命令
 crates/exam-cli/tests/cli_integration.rs — CLI 集成测试 10 条(T6)
 crates/exam-engine/src/error.rs        — EngineError + from_source(保住类型化 source)
 scripts/parity_check.py                — parity 门禁(按 id 配对 + 比 meta + 变异自测)
@@ -406,7 +406,7 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 ```bash
 cargo build --workspace --locked
-cargo test --workspace --locked                          # 268 passed (engine 191 / app 64 + cli 13;0 ignored)
+cargo test --workspace --locked                          # 272 passed (engine 195 / app 64 + cli 13;0 ignored)
 cargo clippy --workspace --all-targets --locked -- -D warnings    # 0 error
 cargo fmt --all -- --check                               # clean
 cargo run --package exam-engine --example smoke_realdata

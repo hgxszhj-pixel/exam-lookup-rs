@@ -24,8 +24,9 @@ Python 侧如果也 `continue`,两侧就共享了同一套「坏文件就跳过�
 """
 from __future__ import annotations
 
+import argparse
 import json
-import os
+import pathlib
 import sys
 
 # Rust `RawCard.num: Option<u32>` —— serde 对 u32 的取值范围是 0..=4294967295。
@@ -60,20 +61,20 @@ def _opt_u32(raw: dict, name: str) -> int | None:
     return value
 
 
-def load_cards(crawl_dir: str) -> tuple[dict, list]:
+def load_cards(crawl_dir: pathlib.Path) -> tuple[dict, list]:
     """读 `crawl/*问答.json` → ({bank_id: {"cards": [卡片]}}, [畸形卡片留痕])。"""
     banks: dict = {}
     malformed: list = []
-    for fname in sorted(os.listdir(crawl_dir)):
+    for path in sorted(crawl_dir.iterdir()):
+        fname = path.name
         # 与 Rust 侧同款条件:含「问答」且以 `.json` 结尾。
         if not fname.endswith(".json") or "问答" not in fname:
             continue
-        path = os.path.join(crawl_dir, fname)
-        with open(path, encoding="utf-8") as f:
+        with path.open(encoding="utf-8") as f:
             raw = json.load(f)
         if not isinstance(raw, dict):
             raise CardFileError(f"{fname}: 顶层应是对象")
-        bank_id = os.path.splitext(fname)[0]
+        bank_id = path.stem
         cards: list = []
         used_ids: set = set()
         skipped_without_question = 0
@@ -120,18 +121,18 @@ def load_cards(crawl_dir: str) -> tuple[dict, list]:
     return dict(sorted(banks.items())), malformed
 
 
-def main() -> int:
-    if len(sys.argv) < 3:
-        print("usage: dump_cards.py <data-root> <out>", file=sys.stderr)
-        return 2
-    data_root = sys.argv[1]
-    out = sys.argv[2]
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="Python 侧卡片 dump(parity 基线)")
+    ap.add_argument("data_root", help="数据根目录(crawl/ 在它下面)")
+    ap.add_argument("out", help="输出 JSON 路径")
+    args = ap.parse_args(argv)
 
-    crawl_dir = os.path.join(data_root, "crawl")
-    if not os.path.isdir(crawl_dir):
+    crawl_dir = pathlib.Path(args.data_root) / "crawl"
+    if not crawl_dir.is_dir():
         # Rust 侧 `CrawlCardsSource::load` 在 crawl/ 缺失时返回 source 级错误 ⇒ 命令非零退出。
         print("dump_cards: 找不到卡片目录 %s" % crawl_dir, file=sys.stderr)
         return 2
+    out = pathlib.Path(args.out)
 
     try:
         banks, malformed = load_cards(crawl_dir)
@@ -149,11 +150,8 @@ def main() -> int:
         dump["crawl_cards"] = banks
     dump["_meta"] = {"total_cards": total, "schema": "cards-v1"}
 
-    parent = os.path.dirname(os.path.abspath(out))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(dump, f, ensure_ascii=False, indent=2)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(dump, ensure_ascii=False, indent=2), encoding="utf-8")
     for note in malformed:
         print("  ! %s" % note, file=sys.stderr)
     print("dump_cards: wrote %d cards to %s" % (total, out), file=sys.stderr)
@@ -161,4 +159,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
