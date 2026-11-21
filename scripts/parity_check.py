@@ -752,7 +752,6 @@ def compare_answers(py: Dict[str, Any], ru: Dict[str, Any]) -> Dict[str, Any]:
         "pct": pct,
         "samples": samples[:SAMPLES_MAX],
         "structural": structural,
-        "total_cards": {},
     }
 
 

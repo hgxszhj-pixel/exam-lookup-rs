@@ -74,6 +74,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
@@ -90,17 +91,25 @@ RUST_STEM_EXACT_SCORE = 1.0
 RUST_LIKE_SCORE = -1000.0
 
 #: 查询族 —— 全部**从语料派生**,不手工挑选。
-#: (族名, 默认每族取几条, 注释);`--queries-per-family` 会覆盖这个默认值。
-FAMILIES: List[Tuple[str, int, str]] = [
-    ("full_stem", 120, "完整题干 —— 用户原样粘进来的形态"),
-    ("prefix", 120, "题干前 6..20 字 —— 用户只打了一半"),
-    ("tail", 120, "题干末 6..20 字 —— 用户只记得结尾"),
-    ("keyword", 120, "题干里最长的连续中文词 —— 关键词检索"),
-    ("answer_fragment", 120, "答案解析片段 —— 拿答案反查题干"),
-    ("typo", 120, "题干里替换掉一个字 —— 模拟用户打错字"),
-    ("mixed_window", 120, "跨 CJK/ASCII 边界的 12 字窗口 —— R-033 的触发形态"),
-    ("mixed_token", 120, "索引侧被粘成单个 token 的 CJK+ASCII 片段 —— R-033 的最小触发单元"),
+#: (族名, 默认每族取几条, 注释, 是否 R-033 混排族);
+#: `--queries-per-family` 会覆盖每族的默认条数。
+#:
+#: **族名单只在这里写一次** —— `derive_queries` 按这张表逐族遍历去派生查询,
+#: 混排族名单也从这张表派生(`MIXED_FAMILIES`)。往表里加一族却忘了在
+#: `derive_queries` 里实现 ⇒ 那里会**显式报错**,而不是静默报「0 条」。
+FAMILIES: List[Tuple[str, int, str, bool]] = [
+    ("full_stem", 120, "完整题干 —— 用户原样粘进来的形态", False),
+    ("prefix", 120, "题干前 6..20 字 —— 用户只打了一半", False),
+    ("tail", 120, "题干末 6..20 字 —— 用户只记得结尾", False),
+    ("keyword", 120, "题干里最长的连续中文词 —— 关键词检索", False),
+    ("answer_fragment", 120, "答案解析片段 —— 拿答案反查题干", False),
+    ("typo", 120, "题干里替换掉一个字 —— 模拟用户打错字", False),
+    ("mixed_window", 120, "跨 CJK/ASCII 边界的 12 字窗口 —— R-033 的触发形态", True),
+    ("mixed_token", 120, "索引侧被粘成单个 token 的 CJK+ASCII 片段 —— R-033 的最小触发单元", True),
 ]
+
+#: R-033 混排族名单 —— **从 `FAMILIES` 派生**,不另写一份。
+MIXED_FAMILIES: Tuple[str, ...] = tuple(f for f, _n, _d, mixed in FAMILIES if mixed)
 
 #: 差异分类的先后顺序(报告里按这个顺序列)。
 CATEGORIES = [
@@ -327,10 +336,13 @@ def read_rust_corpus(db_path: str) -> List[Dict[str, Any]]:
 
 
 def rust_like_match(db_path: str, needle: str, limit: int = 50) -> List[Tuple[str, str]]:
-    """对 Rust 索引库跑**与 `try_like` 同一条 SQL**,看 LIKE 兜底本该命中什么。
+    """对 Rust 索引库跑**LIKE 兜底的同款谓词**,看 LIKE 本该命中什么。
 
-    SQL 与 `crates/exam-engine/src/search.rs::try_like` 一致:
-        WHERE nq LIKE ? ESCAPE '\\'
+    Rust `crates/exam-engine/src/search.rs::try_like` 现在是:
+        WHERE nq LIKE ? ESCAPE '\\' AND (? IS NULL OR src = ?)
+    后半段是**可选的 bank 过滤**(`bank_filter` 为 NULL 时恒真)。
+    本脚本不传 bank ⇒ 该子句恒真 ⇒ 这里只保留 LIKE 谓词本身。
+
     needle 是 `norm(query)`(Rust 那边先 `norm` 再 `escape_like`)。
     """
     if not needle:
@@ -356,7 +368,7 @@ def derive_queries(
     corpus: List[Dict[str, Any]],
     eligible_keys: set,
     norm,
-    per_family: int,
+    per_family: Optional[int],
     seed: int,
 ) -> List[Dict[str, Any]]:
     """从语料派生查询。
@@ -364,6 +376,10 @@ def derive_queries(
     抽样用 `random.Random(seed)` 打乱**已排序**的题目列表 —— 同 seed 必得同结果。
     每条查询都带 `expected_key`(它是从哪道题派生的)⇒ 这道题就是「语料里确实存在
     的匹配题」,缺陷判定用它当基准。
+
+    **族名单只来自 `FAMILIES`** —— 本函数按那张表逐族遍历,族名不在这里重写第二遍。
+    每族取几条:`per_family` 给了就用它(全局覆盖),没给就用该族在 `FAMILIES`
+    里的默认条数。
     """
     pool = sorted(
         (q for q in corpus if (src_stem(q["src"]), q["nq"]) in eligible_keys),
@@ -377,6 +393,101 @@ def derive_queries(
         k = min(k, len(items))
         idx = rng.sample(range(len(items)), k)
         return [items[i] for i in idx]
+
+    # 各族的候选池:只依赖 `pool`,**不消耗随机数** ⇒ 提前算不影响抽样结果。
+    long_enough = [q for q in pool if len(q["nq"]) >= 12]
+    with_cjk = [q for q in pool if any(len(r) >= 3 for r in cjk_runs(q["question"]))]
+    with_answer = [q for q in pool if (q.get("answerText") or "").strip()]
+    typo_pool = [q for q in pool if len(q["question"]) >= 10]
+    mixed_pool = [q for q in pool if has_cjk_ascii_boundary(q["question"])]
+    token_pool = [q for q in pool if glued_tokens(q["question"])]
+
+    # 每族的实现:吃一个「本族取几条」,吐出 (题目, 查询文本) 列表。
+    # 抽样顺序 = `FAMILIES` 的顺序 ⇒ 与随机数流的消耗顺序保持一致(同 seed 同结果)。
+    def full_stem(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        return [(q, q["question"]) for q in pick(pool, k)]
+
+    def prefix(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(long_enough, k):
+            n = 6 + rng.randrange(0, 15)
+            out.append((q, q["question"][:n]))
+        return out
+
+    def tail(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(long_enough, k):
+            n = 6 + rng.randrange(0, 15)
+            out.append((q, q["question"][-n:]))
+        return out
+
+    def keyword(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        # 取题干里最长的连续中文段(截到 8 字)
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(with_cjk, k):
+            runs = cjk_runs(q["question"])
+            best = max(runs, key=len) if runs else ""
+            out.append((q, best[:8]))
+        return out
+
+    def answer_fragment(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        # 取答案解析前 8 字
+        return [(q, q["answerText"].strip()[:8]) for q in pick(with_answer, k)]
+
+    def typo(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        # 替换掉题干中间的一个字(模拟用户打错)
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(typo_pool, k):
+            text = q["question"]
+            pos = len(text) // 2
+            if pos < len(text):
+                text = text[:pos] + "错" + text[pos + 1 :]
+            out.append((q, text))
+        return out
+
+    def mixed_window(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        # 跨 CJK/ASCII 边界的 12 字窗口(R-033 触发形态)
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(mixed_pool, k):
+            text = q["question"]
+            cut = 0
+            for i in range(len(text) - 1):
+                if has_cjk_ascii_boundary(text[i : i + 2]):
+                    cut = i
+                    break
+            start = max(0, cut - 5)
+            out.append((q, text[start : start + 12]))
+        return out
+
+    def mixed_token(k: int) -> List[Tuple[Dict[str, Any], str]]:
+        # 索引侧被 unicode61 粘成**一个** token 的 CJK+ASCII 片段。
+        # 这是 R-033 的最小触发单元:查询侧会把它拆成两个 token,两边对不上。
+        out: List[Tuple[Dict[str, Any], str]] = []
+        for q in pick(token_pool, k):
+            toks = glued_tokens(q["question"])
+            out.append((q, toks[0] if toks else ""))
+        return out
+
+    builders = {
+        "full_stem": full_stem,
+        "prefix": prefix,
+        "tail": tail,
+        "keyword": keyword,
+        "answer_fragment": answer_fragment,
+        "typo": typo,
+        "mixed_window": mixed_window,
+        "mixed_token": mixed_token,
+    }
+
+    # `FAMILIES` 与实现表必须**完全一致**:
+    # 登记了没实现 ⇒ 显式报错(而不是静默报「0 条」——不可测 ≠ 零值);
+    # 实现了没登记 ⇒ 同样报错(那一族永远不会被跑到 = 死代码)。
+    declared = {name for name, _n, _d, _m in FAMILIES}
+    if declared != set(builders):
+        raise ValueError(
+            "查询族登记表与实现不一致:只登记未实现=%s,只实现未登记=%s"
+            % (sorted(declared - set(builders)), sorted(set(builders) - declared))
+        )
 
     queries: List[Dict[str, Any]] = []
 
@@ -395,60 +506,10 @@ def derive_queries(
             }
         )
 
-    # full_stem
-    for q in pick(pool, per_family):
-        add("full_stem", q, q["question"])
-
-    # prefix
-    long_enough = [q for q in pool if len(q["nq"]) >= 12]
-    for q in pick(long_enough, per_family):
-        n = 6 + rng.randrange(0, 15)
-        add("prefix", q, q["question"][:n])
-
-    # tail
-    for q in pick(long_enough, per_family):
-        n = 6 + rng.randrange(0, 15)
-        add("tail", q, q["question"][-n:])
-
-    # keyword —— 取题干里最长的连续中文段(截到 8 字)
-    with_cjk = [q for q in pool if any(len(r) >= 3 for r in cjk_runs(q["question"]))]
-    for q in pick(with_cjk, per_family):
-        runs = cjk_runs(q["question"])
-        best = max(runs, key=len) if runs else ""
-        add("keyword", q, best[:8])
-
-    # answer_fragment —— 取答案解析前 8 字
-    with_answer = [q for q in pool if (q.get("answerText") or "").strip()]
-    for q in pick(with_answer, per_family):
-        add("answer_fragment", q, q["answerText"].strip()[:8])
-
-    # typo —— 替换掉题干中间的一个字(模拟用户打错)
-    typo_pool = [q for q in pool if len(q["question"]) >= 10]
-    for q in pick(typo_pool, per_family):
-        text = q["question"]
-        pos = len(text) // 2
-        if pos < len(text):
-            text = text[:pos] + "错" + text[pos + 1 :]
-        add("typo", q, text)
-
-    # mixed_window —— 跨 CJK/ASCII 边界的 12 字窗口(R-033 触发形态)
-    mixed_pool = [q for q in pool if has_cjk_ascii_boundary(q["question"])]
-    for q in pick(mixed_pool, per_family):
-        text = q["question"]
-        cut = 0
-        for i in range(len(text) - 1):
-            if has_cjk_ascii_boundary(text[i : i + 2]):
-                cut = i
-                break
-        start = max(0, cut - 5)
-        add("mixed_window", q, text[start : start + 12])
-
-    # mixed_token —— 索引侧被 unicode61 粘成**一个** token 的 CJK+ASCII 片段。
-    # 这是 R-033 的最小触发单元:查询侧会把它拆成两个 token,两边对不上。
-    token_pool = [q for q in pool if glued_tokens(q["question"])]
-    for q in pick(token_pool, per_family):
-        toks = glued_tokens(q["question"])
-        add("mixed_token", q, toks[0] if toks else "")
+    for family, default_n, _desc, _mixed in FAMILIES:
+        k = per_family if per_family is not None else default_n
+        for q, text in builders[family](k):
+            add(family, q, text)
 
     return queries
 
@@ -471,10 +532,15 @@ def rust_path_of(hit: Dict[str, Any]) -> str:
 
 def classify(
     py_key: Optional[Tuple[str, str]],
-    py_score: float,
     rust_hits: List[Dict[str, Any]],
     rust_keys: List[Tuple[str, str]],
 ) -> str:
+    """把一条查询归到六个分类之一。
+
+    判据只用「Python 命中了没有」(`py_key`)和「Rust 命中了没有、在第几位」——
+    Python 的 score 只决定**它算不算命中**(`floor` 判据在 `py_lookup` 里已经生效:
+    低于 floor 时 `py_key` 就是 `None`),分类本身不再看分数。
+    """
     if py_key is None:
         return "both_empty" if not rust_hits else "rust_only"
     if not rust_hits:
@@ -616,7 +682,7 @@ def run_one_corpus(
                 }
             )
 
-        category = classify(py_key, py_score, rust_hits, rust_keys)
+        category = classify(py_key, rust_hits, rust_keys)
 
         # 期望题(查询从哪道题派生的)在 Rust 结果里的位置
         expected_key = tuple(q["expected_key"])
@@ -714,7 +780,7 @@ def run_one_corpus(
         fam_counter[q["family"]] += 1
         fam_cat[q["family"]][category] += 1
         exp_counter[_expected_bucket(expected_rank, len(rust_hits))] += 1
-        if q["family"] in ("mixed_window", "mixed_token"):
+        if q["family"] in MIXED_FAMILIES:
             mixed_counter["total"] += 1
             mixed_counter[_expected_bucket(expected_rank, len(rust_hits))] += 1
             mixed_counter[f"{q['family']}_total"] += 1
@@ -744,7 +810,7 @@ def run_one_corpus(
         },
         "families": {
             f: {"total": fam_counter.get(f, 0), **{c: fam_cat[f].get(c, 0) for c in CATEGORIES}}
-            for f, _n, _d in FAMILIES
+            for f, _n, _d, _m in FAMILIES
         },
         "defects": defects,
         "shadowed": shadowed,
@@ -755,8 +821,6 @@ def run_one_corpus(
 # ---------------------------------------------------------------------------
 # Python `lookup` 适配层
 # ---------------------------------------------------------------------------
-
-_py_lookup = None  # 由 main() 注入:一个闭包,签名 (query) -> (row_dict | None, score)
 
 
 def py_lookup(solve, question: str, floor: Optional[float] = None) -> Tuple[Optional[Dict[str, Any]], float]:
@@ -804,7 +868,9 @@ def render_markdown(summary: Dict[str, Any]) -> str:
     a(f"- 生成时间:{summary['generated_at']}")
     a(f"- data_root:`{summary['params']['data_root']}`")
     a(f"- rust-cli:`{summary['params']['rust_cli']}`")
-    a(f"- seed:{summary['params']['seed']} · 每族取样:{summary['params']['per_family']} · "
+    per_family = summary["params"].get("per_family")
+    per_family_s = str(per_family) if per_family is not None else "各族默认"
+    a(f"- seed:{summary['params']['seed']} · 每族取样:{per_family_s} · "
       f"Rust top-N:{summary['params']['limit']}")
     a(f"- Python 侧:`floor={PY_FLOOR}`,`keep={PY_KEEP}`(源码默认值,未改)")
     a("")
@@ -837,7 +903,7 @@ def render_markdown(summary: Dict[str, Any]) -> str:
         a("")
         a("| 族 | 条数 | " + " | ".join(f"`{c}`" for c in CATEGORIES) + " |")
         a("|---|---|" + "---|" * len(CATEGORIES))
-        for f, _n, desc in FAMILIES:
+        for f, _n, desc, _m in FAMILIES:
             fr = run["families"][f]
             a(
                 f"| `{f}`({desc}) | {fr['total']} | "
@@ -985,22 +1051,39 @@ def stage_mirror_root(data_root: str, py_srcs: Iterable[str], dest: str) -> str:
     return dest
 
 
+def default_data_root() -> str:
+    """默认数据根 —— **派生**,不硬编码某个人的家目录。
+
+    与 Rust 侧 `default_data_root_from` 同款判据:环境变量给值就用它(非空才算),
+    否则按**当前用户**的家目录推导 `<home>/x_videos-dowloads/exam-lookup`。
+    """
+    env = os.environ.get("EXAM_DATA_ROOT", "").strip()
+    if env:
+        return env
+    return str(Path.home() / "x_videos-dowloads" / "exam-lookup")
+
+
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(
         description="Rust exam-cli search 与 Python solve.py::lookup 的检索召回差分"
     )
     ap.add_argument(
         "--data-root",
-        default=os.environ.get("EXAM_DATA_ROOT", "/Users/hgxszhj/x_videos-dowloads/exam-lookup"),
-        help="Python 端数据根(默认取环境变量 EXAM_DATA_ROOT)",
+        default=default_data_root(),
+        help="Python 端数据根(默认:环境变量 EXAM_DATA_ROOT,否则 <home>/x_videos-dowloads/exam-lookup)",
     )
     ap.add_argument(
         "--rust-cli",
         default=os.environ.get("EXAM_CLI", ""),
         help="exam-cli 可执行文件路径(默认 <repo>/target/debug/exam-cli)",
     )
-    ap.add_argument("--out-dir", default="", help="产物目录(默认:系统临时目录)")
-    ap.add_argument("--queries-per-family", type=int, default=120, help="每个查询族取几条")
+    ap.add_argument("--out-dir", default="", help="产物目录(默认:系统临时目录,结束时打印路径)")
+    ap.add_argument(
+        "--queries-per-family",
+        type=int,
+        default=None,
+        help="每个查询族取几条(默认 = FAMILIES 里各族自己的默认条数)",
+    )
     ap.add_argument("--seed", type=int, default=20261120, help="抽样随机种子")
     ap.add_argument("--limit", type=int, default=16, help="Rust top-N")
     ap.add_argument("--runs", default="mirror,full", help="跑哪几轮:mirror / full")
@@ -1020,6 +1103,9 @@ def main(argv: List[str]) -> int:
 
     out_dir = args.out_dir or tempfile.mkdtemp(prefix="recall-diff-")
     os.makedirs(out_dir, exist_ok=True)
+    # 产物落在哪个目录必须**说清楚** —— 自动建的临时目录没人知道路径,
+    # 等于把产物丢在一个没人找得到的地方(旧实现只在最后打印文件名,没打印目录)。
+    print(f"[产物] 输出目录:{out_dir}")
     work_dir = tempfile.mkdtemp(prefix="recall-diff-work-")
 
     try:
@@ -1112,6 +1198,7 @@ def main(argv: List[str]) -> int:
                 "rust_cli": rust_cli,
                 "seed": args.seed,
                 "per_family": args.queries_per_family,
+                "per_family_defaults": {name: n for name, n, _d, _m in FAMILIES},
                 "limit": args.limit,
                 "runs": runs_to_do,
                 "python_floor": PY_FLOOR,

@@ -13,14 +13,14 @@ cache-first status.
 | Crate | Kind | Role |
 |---|---|---|
 | `exam-engine` | lib | Pure data engine: types, source registry, SQLite index, search, cache, scheduler, file watcher. No GUI, no network. |
-| `exam-cli` | bin (clap) | 8 subcommands: `sources` / `load` / `index` / `search` / `dump` / `cache` / `tick` / `run`. |
+| `exam-cli` | bin (clap) | 9 subcommands: `sources` / `load` / `index` / `search` / `dump` / `dump-cards` / `cache` / `tick` / `run`. |
 | `exam-app` | bin (Dioxus 0.7 desktop) | GUI: 5 pages behind a router. |
 
 ## Commands
 
 ```bash
 # build / test / lint — the acceptance gate. Verified green on this machine:
-#   build exit 0 · 268 tests passed (engine 191 + app 64 + cli 13) · clippy 0 warnings · fmt exit 0
+#   build exit 0 · 272 tests passed (engine 195 + app 64 + cli 13) · clippy 0 warnings · fmt exit 0
 /usr/local/bin/cargo build --workspace
 /usr/local/bin/cargo test  --locked --workspace
 /usr/local/bin/cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -49,11 +49,11 @@ after too. `load`/`index`/`dump`/`tick`/`run` all require it and fail fast with
 
 ### Where the tests live
 
-**268 tests total: engine 191 / app 64 / cli 13 — 0 `#[ignore]`.**
+**272 tests total: engine 195 / app 64 / cli 13 — 0 `#[ignore]`.**
 
-- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 24, `parse` 22,
-  `search` 20, `cache` 16, `scheduler` 16, `types` 12, `source/*` 34, `perf_budget` 26, `watcher` 6, `error` 2);
-  app: 8 files (`state` 26, `wrongbook` 11, `ui/practice` 11, `atomic_write` 4, `ui/common` 3, `ui/ask` 2,
+- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 28, `parse` 25,
+  `search` 25, `cache` 19, `scheduler` 17, `types` 12, `source/*` 35, `perf_budget` 26, `watcher` 6, `error` 2);
+  app: 8 files (`state` 26, `wrongbook` 11, `ui/practice` 15, `atomic_write` 4, `ui/common` 3, `ui/ask` 2,
   `ui/settings` 2, `ui/cards` 1).
 - **Integration** tests live in `crates/exam-cli/tests/cli_integration.rs` (13 tests) — the CLI's only coverage.
   They drive the real binary's argument handling (`--data-root` spellings normalise to one absolute path, missing
@@ -100,7 +100,7 @@ x_videos-dowloads/exam-lookup/   ← read-only Python output (banks/*.json, craw
 | `search.rs` | `SearchQuery` → hits | store results |
 | `scheduler.rs` | due-selection, tick loop, failure backoff | parse |
 | `cache.rs` | `CacheStatus{Fresh,Stale,Expired}` + `CacheStore` | read source data |
-| `parse.rs` | normalization (`norm`, `stem_of`, `cjk_expand`, `parse_options`) | — |
+| `parse.rs` | normalization (`norm`, `stem_of`, `cjk_expand`) | parse options(选项走结构化字段) |
 | `perf_budget.rs` / `watcher.rs` | perf budgets + the gate that asserts them; `DataRootWatcher` | — |
 
 Invariants that hold across the codebase:
@@ -163,7 +163,7 @@ Python's LIKE ordering — a known, accepted deviation (R-009).
   redirects to `/ask`; `/:..segments` is a 404. Routes: `/ask`, `/practice`, `/cards`, `/wrong`, `/settings`.
 - `state.rs` — `AppState`, the single shared context: `settings: Arc<RwLock<AppSettings>>`,
   `db: Arc<Mutex<Option<Connection>>>`, `wrong_book: WrongBookStore`, `db_status: Arc<RwLock<DbStatus>>`,
-  `loading: Arc<AtomicBool>`, `rebuild_lock: Arc<Mutex<()>>`, `watcher: Arc<Mutex<Option<WatcherSlot>>>`,
+  `rebuild_lock: Arc<Mutex<()>>`, `watcher: Arc<Mutex<Option<WatcherSlot>>>`,
   `watcher_enabled: Arc<AtomicBool>`. `Connection` is `Send` but **not** `Sync`, so it is wrapped in
   `Arc<Mutex<Option<Connection>>>` to satisfy the `Clone` bound `use_context_provider` requires.
 - **Sharing model: Dioxus context, not signals.** `AppState` is provided once in `App` and read with
@@ -224,6 +224,10 @@ picking up work.
 
 - **Never run bare `cargo` on this machine.** A shell hook rewrites it and can return exit 0 with no output.
   Always use the absolute `/usr/local/bin/cargo` and check the output is non-empty.
+  **这条只管你在会话里敲的命令** —— 改写发生在 shell hook 里(只拦会话里输入的命令行)。
+  仓库脚本(`scripts/dump_parity.sh` 等)里写普通 `cargo` 是**故意的**:脚本要能在别的机器、
+  别的 CI 上跑,写死本机绝对路径反而跑不了。跑脚本时直接 `bash scripts/dump_parity.sh …`,
+  不要把脚本里的 `cargo` 改成绝对路径。
 - **The tree is rustfmt-clean and the toolchain is pinned.** Commit `e22734a` ("全仓 cargo fmt") reformatted the
   whole repo, so `cargo fmt --all -- --check` now exits 0 — there is no uncommitted reformat diff to preserve or
   revert. `rust-toolchain.toml` pins channel `1.99.1` (components `rustfmt` + `clippy`, profile `minimal`) so

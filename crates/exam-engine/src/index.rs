@@ -927,13 +927,12 @@ fn upsert_meta(conn: &Connection, k: &str, v: &str) -> Result<()> {
 /// 写进 `meta.last_rebuild_at` —— **值必须与键名相符**:键叫 `last_rebuild_at`,
 /// 值就该是一个「时刻」。旧实现函数名叫 `now_iso8601` 却返回 `unix:<secs>`:
 /// 名字与实现直接矛盾,任何按 ISO-8601 解析的消费者(日志聚合、外部工具)都会失败。
+///
+/// 取当前秒数用引擎里**唯一**的 `cache::now_secs` —— 不在这里再抄一份
+/// (两份拷贝各自演化,迟早有一份对不上;`index.rs` 自己的测试也是调
+///  `crate::cache::now_secs()` 的)。
 fn now_iso8601() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    format_iso8601(secs)
+    format_iso8601(crate::cache::now_secs())
 }
 
 /// Unix 秒 → ISO-8601 UTC(`YYYY-MM-DDTHH:MM:SSZ`)。

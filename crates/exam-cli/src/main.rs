@@ -1,17 +1,21 @@
 //! exam-cli:题库导出 / 校验 / 统计工具(Phase A 骨架 + Phase C 索引/搜索)。
 //!
-//! 子命令:
+//! 子命令(9 个):
 //! - `sources`        :列出已注册的 source
 //! - `load`           :从 data_root 加载并打印摘要
 //! - `index`          :把 source 数据写入 SQLite(FTS5 索引)
 //! - `search`         :在 SQLite 上跑查询
-//! - `dump`           :导出 source 数据为 JSON(对照 Python `qbank.py::dump` 做 parity)
+//! - `dump`           :导出题库为 JSON(对照 Python `dump_banks.py` 做 parity)
+//! - `dump-cards`     :导出卡片语料为 JSON(对照 Python `dump_cards.py` 做 parity)
+//! - `cache`          :列出 cache.db 里的缓存条目
+//! - `tick`           :跑一次 scheduler tick
+//! - `run`            :跑 scheduler 循环
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use exam_engine::{
     all_sources, find_source, parse, search as engine_search, CacheStore, EngineError,
-    IndexBuilder, Scheduler, SearchQuery,
+    IndexBuilder, Scheduler, SearchQuery, TickOutcome,
 };
 use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
@@ -488,6 +492,20 @@ fn build_scheduler(cache: &Path) -> Result<Scheduler> {
     Ok(Scheduler::new(store))
 }
 
+/// 收集本轮「刷新失败」的 source id —— `tick` 与 `run` 共用同一判据。
+///
+/// 判据只有一条:`TickOutcome.error` 非空。
+/// 有 source 报错 ⇒ 本轮刷新**不完整** ⇒ 命令必须非零退出
+/// (审计实测:两个 source 全炸时退出码仍是 0 —— `TickOutcome.error`
+///  这条通道到 CLI 边界退化成了「只打印」)。
+fn failed_source_ids(outcomes: &[TickOutcome]) -> Vec<&str> {
+    outcomes
+        .iter()
+        .filter(|o| o.error.is_some())
+        .map(|o| o.source_id.as_str())
+        .collect()
+}
+
 fn run_tick(cache: &Path, data_root: &Path) -> Result<()> {
     let mut sched = build_scheduler(cache)?;
     for s in all_sources() {
@@ -513,13 +531,7 @@ fn run_tick(cache: &Path, data_root: &Path) -> Result<()> {
         );
     }
     // 有 source 报错 ⇒ 本轮刷新**不完整** ⇒ 非零退出。
-    // (审计实测:两个 source 全炸时退出码仍是 0,`TickOutcome.error`
-    //  这条通道到 CLI 边界又退化成了「只打印」。)
-    let failed: Vec<&str> = outcomes
-        .iter()
-        .filter(|o| o.error.is_some())
-        .map(|o| o.source_id.as_str())
-        .collect();
+    let failed = failed_source_ids(&outcomes);
     if !failed.is_empty() {
         return Err(anyhow::anyhow!(
             "{} 个 source 刷新失败:{}",
@@ -545,11 +557,7 @@ fn run_scheduler(cache: &Path, data_root: &Path, seconds: u64) -> Result<()> {
     let outcomes = sched.run_loop_for(data_root, std::time::Duration::from_secs(seconds), stop);
     println!("run 完成:{} 次 tick outcome", outcomes.len());
     // 同 `tick`:任何一轮出现 source 错误 ⇒ 非零退出。
-    let failed: Vec<&str> = outcomes
-        .iter()
-        .filter(|o| o.error.is_some())
-        .map(|o| o.source_id.as_str())
-        .collect();
+    let failed = failed_source_ids(&outcomes);
     if !failed.is_empty() {
         return Err(anyhow::anyhow!(
             "{} 条 outcome 带错误(sources:{})",
