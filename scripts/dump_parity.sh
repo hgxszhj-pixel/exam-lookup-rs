@@ -31,7 +31,7 @@
 #   rust 侧是 banks/ 里烘好的那份 —— 两条独立推导路径对不上就判红。
 set -euo pipefail
 
-PY_ROOT="${1:-/Users/hgxszhj/x_videos-dowloads/exam-lookup}"
+PY_ROOT="${1:-$(python3 -c 'import os,pathlib; e=os.environ.get("EXAM_DATA_ROOT","").strip(); print(e or str(pathlib.Path.home()/"x_videos-dowloads"/"exam-lookup"))')}"
 TMP_DIR="${2:-/tmp/exam-parity}"
 THRESHOLD="${PARITY_THRESHOLD:-0.0}"
 mkdir -p "$TMP_DIR"
