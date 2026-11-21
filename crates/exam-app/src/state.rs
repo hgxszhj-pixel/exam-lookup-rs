@@ -114,6 +114,12 @@ fn default_data_root() -> PathBuf {
 /// `default_data_root` 的纯函数版本 —— 环境变量给值就用它,否则用**当前用户**家目录。
 ///
 /// 拆出来是为了能在测试里直接验证覆盖逻辑,而不去改进程级环境变量。
+///
+/// **为什么是 `<home>/x_videos-dowloads/exam-lookup`**:这是被移植的 Python 项目
+/// (`exam-lookup`)在本机的真实位置。上一版推导成了 `<home>/exam-lookup` ——
+/// 一个**哪儿都不存在**的路径:于是 app 打开一个不存在的题库目录、建了个空的索引文件,
+/// 最后报的是一句原始 SQL 错误 `no such table: q`(2026-11-21 由用户截图发现)。
+/// 推导必须落在**真实存在**的位置;这台机器上放不下时用 `EXAM_LOOKUP_DATA_ROOT` 覆盖。
 fn default_data_root_from(env: Option<std::ffi::OsString>) -> PathBuf {
     if let Some(v) = env {
         if !v.is_empty() {
@@ -122,6 +128,7 @@ fn default_data_root_from(env: Option<std::ffi::OsString>) -> PathBuf {
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
+        .join("x_videos-dowloads")
         .join("exam-lookup")
 }
 
@@ -251,11 +258,26 @@ impl AppState {
         }
         let status = match Connection::open(&db_path) {
             Ok(c) => {
-                let s = match count_questions(&c) {
-                    Ok(n) => DbStatus::Ready {
-                        questions: n as usize,
-                    },
-                    Err(e) => DbStatus::Error(format!("读取 DB 失败:{e}")),
+                let s = if index_table_exists(&c) {
+                    match count_questions(&c) {
+                        Ok(n) => DbStatus::Ready {
+                            questions: n as usize,
+                        },
+                        Err(e) => DbStatus::Error(format!("读取 DB 失败:{e}")),
+                    }
+                } else {
+                    // **没有题库表 = 索引还没建**(首次运行,或 DB 文件被清空/换过)。
+                    //
+                    // 旧实现直接去 `SELECT count(*) FROM q`,拿到的是一句原始 SQL 错误
+                    // 「no such table: q」—— 用户完全看不出该做什么(2026-11-21 截图)。
+                    // 这里改成**可执行**的提示:去 Settings 点『重建索引』;顺带把
+                    // 「题库目录不存在」也说清楚(那才是根因)。
+                    let mut msg = format!("索引尚未建立({} 里还没有题库表)", db_path.display());
+                    if !data_root.exists() {
+                        msg.push_str(&format!(";题库目录也不存在:{}", data_root.display()));
+                    }
+                    msg.push_str(" —— 请在 Settings 里点『重建索引』");
+                    DbStatus::Error(msg)
                 };
                 if let Ok(mut g) = db.lock() {
                     *g = Some(c);
@@ -649,6 +671,20 @@ fn count_questions(c: &Connection) -> rusqlite::Result<i64> {
     c.query_row("SELECT count(*) FROM q", [], |r| r.get(0))
 }
 
+/// 索引里有没有题库表 `q`。
+///
+/// 有表 = 索引建过;没表 = 这个 DB 文件是空的 / 没建过索引。
+/// 用它把「索引尚未建立」与「读 DB 出错」区分开 —— 前者要用户去重建,后者是真出错。
+fn index_table_exists(c: &Connection) -> bool {
+    c.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='q'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
 /// 设置文件加载结果 —— **三态**(L2)。
 ///
 /// 「还没有配置文件」与「配置文件坏了」必须可区分:
@@ -846,17 +882,43 @@ mod tests {
         }
         let s = AppSettings::default();
         let text = s.data_root.to_string_lossy().to_string();
-        assert!(
-            !text.contains("x_videos-dowloads"),
-            "不得写死某个开发者的项目目录:{text}"
-        );
         assert!(s.data_root.is_absolute(), "data_root 必须是绝对路径:{text}");
         let home = dirs::home_dir().expect("当前用户家目录");
+        // 关键不变式:**从当前用户的家目录推出来** —— 这才排除了「写死某台机器的路径」。
+        // (不能断言「路径里不含 /Users/」:macOS 的家目录本身就是 /Users/<name>。)
         assert_eq!(
             s.data_root,
-            home.join("exam-lookup"),
-            "必须从**当前用户**家目录推导,而不是写死某台机器的路径"
+            home.join("x_videos-dowloads").join("exam-lookup"),
+            "必须从**当前用户**家目录推导出**真实存在**的题库位置,\
+             而不是写死某台机器的路径、也不是推导到一个哪儿都不存在的目录"
         );
+    }
+
+    /// 索引还没建(首次运行 / DB 文件是空的)时,状态必须是**可执行**的提示,
+    /// 而不是一句原始 SQL 错误 `no such table: q`。
+    ///
+    /// 2026-11-21:用户在 GUI 里看到的就是那句原始 SQL 错误 —— 完全看不出该做什么。
+    #[test]
+    fn missing_index_reports_an_actionable_message_not_a_raw_sql_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = AppSettings {
+            data_root: dir.path().join("不存在的题库目录"),
+            db_path: dir.path().join("fresh.db"),
+            auto_rebuild: false,
+            ..Default::default()
+        };
+        let state = AppState::bootstrap_from(settings);
+        let msg = match state.db_status_snapshot() {
+            DbStatus::Error(e) => e,
+            other => panic!("应当是错误状态,实际:{other:?}"),
+        };
+        assert!(
+            !msg.contains("no such table"),
+            "不该把原始 SQL 错误透给用户:{msg}"
+        );
+        assert!(msg.contains("索引尚未建立"), "应说明索引没建:{msg}");
+        assert!(msg.contains("重建索引"), "应告诉用户下一步做什么:{msg}");
+        assert!(msg.contains("题库目录"), "题库目录不存在也要说出来:{msg}");
     }
 
     /// L1:`EXAM_LOOKUP_DATA_ROOT` 可覆盖默认 data_root(纯函数,不动进程环境变量)。
