@@ -3,7 +3,7 @@
 **集成分支**:`audit-2026-11-20`(基线 `blind-spot-hunt-2026-11-16` @ `5e9a845`)
 **上一轮计划**:`docs/plans/2026-11-13-blind-spot-hunt.md`(T1..T19,本轮继承其 §8「未完成项」)
 **上一轮报告**:`docs/reports/R-001`..`R-028`(`R-014`/`R-018`/`R-020` 从未存在,编号不复用)
-**本轮报告**:`docs/reports/R-029` 起 —— 实际用了 R-032 / R-033 / R-035 / R-038 / R-039
+**本轮报告**:`docs/reports/R-029` 起 —— 实际用了 **R-032 / R-033 / R-035 / R-038 / R-039 / R-040 / R-041 / R-042 / R-043 / R-044 / R-045 / R-046**(12 份;R-029/R-030/R-031/R-034/R-036/R-037 未使用)
 **tracker 约定**:`docs/agents/issue-tracker.md`(本仓库不用 GitHub Issues)
 
 ## 0. 目标与非目标
@@ -36,7 +36,7 @@
 | **T11** | 纯函数层 property 测试(`proptest`,dev-dep only):`norm`/`cjk_expand`/`stem_of`/`build_fts_term`/`escape_like`/`is_correct` | R-032 |
 | **T20** | `CLAUDE.md` 按新基线重写(旧版写于旧 `main`:129 tests / SCHEMA_VERSION=2 / 写死 data_root / 未 fmt —— 全部过时) | — |
 | **T21** | 文档漂移第二轮(D-07..D-27):`architecture.md`/`engine-design.md`/`port-from-python.md`/`README.md` 报告索引/`R-021`/`R-024`/`HANDOFF.md` 等 | R-041 |
-| **T22a** | app crate 死代码:`with_conn`、`loading` 标志(只写不读)、6 处 `#[allow(dead_code)]`、无效 import、重复的 `now_secs` | R-035 |
+| **T22a** | app crate 死代码:`with_conn`、`loading` 标志(只写不读)、**4 处** `#[allow(dead_code)]`(基线共 7 处,删掉 4 处,**3 处保留**:state.rs:492、wrongbook.rs:76、wrongbook.rs:142 —— 都是「UI 还没接线但先留着」的)、无效 import、重复的 `now_secs` | R-035 |
 | **T22b + T23a** | engine 死代码 + 剩余缺陷:`build_with_source`(跳过迁移 ⇒ 旧库 0 题却 Ok)· `parse_options` 等 ~90 行 · `is_cjk` 重复 · E-04 banks 口径 · E-05 `last_rebuild_at` · E-06 溢出 · E-09 `tempdir` · E-10 `.bak` · E-11 死变量 | R-040 |
 | **T23b** | **E-01** `try_stem_exact` 不带 bank 过滤(P1)· **E-02** `search_cards` 无 `src` 过滤(P1) | R-038 |
 | **T24** | **C-03** perf 门禁的 `build_index` bench 补自证(空索引 ⇒ rebuild 变快 ⇒ 门禁刷绿) | R-039 |
@@ -110,7 +110,7 @@ T9 ──▶ 召回基线(可与 R-033 的修复决策合并)
 
 | # | 事项 | 依据 |
 |---|---|---|
-| 17 | **两个新脚本超过仓库自己的 800 行上限**:`scripts/recall_diff.py` **1154 行**(新)· `scripts/parity_check.py` **1399 行**(基线 798 —— 那个脚本是**特意**压在上限下的) | Standards A5 / B10 |
+| 17 | **两个新脚本超过仓库自己的 800 行上限**:`scripts/recall_diff.py` **1241 行**(新)· `scripts/parity_check.py` **1399 行**(基线 798 —— 那个脚本是**特意**压在上限下的) | Standards A5 / B10 |
 | 18 | **本轮新增的 bank 过滤 SQL 有 5 处同款** `AND (? IS NULL OR src = ?)`(`search.rs:145,190,218,274,303`,其中 3 处是本轮 E-01/E-02 修的)—— 抽不抽公共片段? | Standards B1 |
 | 19 | `SearchQuery.bank_filter: Option<String>`,而 `CLAUDE.md` 说 ID 由 `types.rs` 的 `BankId` newtype 统一 —— 该不该换成 newtype? | Standards B2 |
 | 20 | `parity_check.py` 的「判红」规则有**两份**:`gate_passes()`(只被 `--self-test` 用)与 `main()` 里三个 mode 分支各自重写的判定。**本轮已逐条核对:两者今天等价** —— questions 模式的 CLI 路径六项全查(total==0 / pct>阈值 / order_mismatched / meta_mismatched / total_questions_problems / order_checked==0),cards 与 answers 模式各查 total==0 / pct>阈值 / structural,`structural` 也确实进了 `reasons` 而不只是打印。**风险是将来漂移**,不是现在有 bug。要不要合并成一份? | Standards B5 · 本轮核对 |
@@ -125,6 +125,6 @@ T9 ──▶ 召回基线(可与 R-033 的修复决策合并)
 - [x] `cargo test --locked --workspace` 全绿,测试数 248 → **272**
 - [x] parity 门禁从「只比题目」扩到「题目 + 卡片 + 合并答案」,真实语料全绿
 - [x] 新发现的缺陷落成 `docs/reports/` 条目(含复现步骤 + file:line):
-      R-032 / R-033 / R-035 / R-038 / R-039 / R-040 / R-041 / R-042 / R-043 / R-044
-- [ ] 集成分支上跑一次 `code-review` —— **Standards 轴已跑完并整改**(R-045:14 项);**Spec 轴未回**
+      R-032 / R-033 / R-035 / R-038 / R-039 / R-040 / R-041 / R-042 / R-043 / R-044 / R-045 / R-046
+- [x] 集成分支上跑一次 `code-review` —— **Standards 轴**(7 条硬违规 + 15 条判断题;14 项已整改,R-045)· **Spec 轴**(6 条残留均为文档漂移,已在本轮修掉;无 scope creep、无「实现但实现错了」)
 - [x] §5 清单交付用户审核

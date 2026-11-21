@@ -383,8 +383,10 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 **P2 —— 结构 / 决策**
 
-6. **文件超 800 行**(`coding-style.md` 的上限,2026-11-20 `wc -l` 实测):`index.rs` 1892、
-   `state.rs` 1371、`scheduler.rs` 1022、`ui/practice.rs` 969;另有 3 个函数超 50 行。
+6. **文件超 800 行**(`coding-style.md` 的上限,2026-11-21 `wc -l` 实测):`index.rs` 2121、
+   `state.rs` 1371、`scheduler.rs` 1013、`ui/practice.rs` 969;另有 **14 个生产函数**超 50 行
+   (`index.rs` 5 个:最大 `insert_load_result` 131 行;`scheduler.rs` 2 个:`tick` 147 行;
+   `state.rs` 4 个;`ui/practice.rs` 3 个:最大 `PracticePage` 177 行)。
    拆分要同步改 `docs/architecture.md` 的模块边界表 —— **别顺手拆**。
 7. **`state.rs` 职责发散**:Theme / settings / 路径默认值 / DbStatus / watcher / 错误类型 / IO 都在里面。
    候选拆法:`settings.rs` / `watcher.rs` / `errors.rs`。

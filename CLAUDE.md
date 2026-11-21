@@ -200,7 +200,11 @@ and will *not* follow a changed `data_root`; `sync_watcher(enabled)` restarts it
 
 `--data-root` is global and required by most subcommands. `dump` writes
 `{source_id: {bank_id: {meta, questions[]}}, "_meta": {total_questions, schema}}` — that is the contract
-`scripts/dump_parity.sh` diffs against Python's `qbank.py dump` (threshold: ≤ 1 % diff).
+`scripts/dump_parity.sh` diffs against `scripts/dump_banks.py`'s output, **threshold 0 %** (exact match;
+`PARITY_THRESHOLD=1.0` only if you really want tolerance). `dump-cards` does the same for the card
+corpus (`crawl/*问答*.json`), diffed against `scripts/dump_cards.py`; the gate then compares the
+**merged answers** (Python re-merges from `answers_*.json`, Rust reads them already baked into
+`banks/`) as a third dimension.
 
 **Exit codes are part of the contract**: `index` exits non-zero when the index ends up with **zero questions**,
 and `tick` / `run` exit non-zero when any source reports an error. A command that did not do its job must not
