@@ -1043,6 +1043,64 @@ mod tests {
         assert!(third.is_ok(), "释放后应能再锁");
     }
 
+    /// 「重建索引」这条链路的**成功路径**:按钮 → 后台线程 → `rebuild_index` →
+    /// 换连接 → 状态变 Ready → **检索真的查得到东西**。
+    ///
+    /// 此前只有「锁」(并发)与「分类器」(`classify_rebuild_result`)被测过,
+    /// **重建成功这条主路径没有测试** —— 而它正是 Settings 里那个按钮做的事
+    /// (`ui/settings.rs` 的 onclick:后台线程调 `state.rebuild_index(&root, &dbp)`)。
+    /// 2026-11-21 的 GUI 烟测因为窗口拿不到焦点没能点完这条链路,这里用无头方式补上:
+    /// 少的只有「DOM 点击 → 线程」那一层。
+    #[test]
+    fn rebuild_success_makes_the_index_queryable_and_status_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 一个最小但合法的题库(与 json_banks 的契约一致)
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).expect("mkdir banks");
+        std::fs::write(
+            banks.join("t.json"),
+            r#"{"meta":{"title":"T"},"questions":[
+                {"id":"q1","number":1,"type":"single","typeLabel":"单选",
+                 "question":"网络安全基础","options":[{"key":"A","text":"对"}],
+                 "answerKeys":["A"],"answerText":["对"],"analysis":"","topic":"","srcBank":"t"}
+            ]}"#,
+        )
+        .expect("write bank");
+        let db_path = dir.path().join("index.db");
+        let settings = AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: db_path.clone(),
+            auto_rebuild: false,
+            ..Default::default()
+        };
+        let state = AppState::bootstrap_from(settings);
+
+        // 重建前:索引还没建 ⇒ 状态是错误(而不是 Ready)
+        assert!(
+            matches!(state.db_status_snapshot(), DbStatus::Error(_)),
+            "重建前应当是错误状态(索引尚未建立),实际:{:?}",
+            state.db_status_snapshot()
+        );
+
+        // 按钮做的事(去掉 UI 线程那一层)
+        let stats = state
+            .rebuild_index(dir.path(), &db_path)
+            .expect("重建应当成功");
+        assert_eq!(stats.questions, 1, "应当索引进 1 道题");
+
+        // 状态变 Ready,题数对得上
+        match state.db_status_snapshot() {
+            DbStatus::Ready { questions } => assert_eq!(questions, 1, "Ready 里的题数应为 1"),
+            other => panic!("重建后应当是 Ready,实际:{other:?}"),
+        }
+
+        // 关键:重建后的连接真的能检索到东西(**换了连接 ≠ 换了数据**)
+        let hits = state
+            .search("网络安全", None, 5)
+            .expect("重建后检索应当成功");
+        assert_eq!(hits.len(), 1, "重建后应当能检索到那道题,实际:{hits:?}");
+    }
+
     /// ensure_watcher 幂等:调两次,第二次是 no-op(不应 double-spawn)。
     #[test]
     fn ensure_watcher_is_idempotent() {

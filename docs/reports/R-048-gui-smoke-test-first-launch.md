@@ -71,8 +71,14 @@ DB 加载失败:索引尚未建立(/Users/hgxszhj/Library/Application Support/ex
   在 WindowServer 上**不属于任何 Space**(WindowServer 只暴露了一个 500×500 的占位窗口),
   cua 的窗口级寻址(ax / px)都被拒,桌面级点击也落不到那个窗口上。
 - 所以**「重建索引」按钮在真机上点得动、点完确实建出索引**这件事,本轮**没有**端到端验证过。
-  它的**逻辑**路径(`IndexBuilder::rebuild` → 换连接 → `DbStatus::Ready`)有测试覆盖,
-  但**按钮 → 线程 → 完成 → 刷新**这条 UI 链路没有被这次烟测走到。
+- **补法(无头)**:查代码时发现这条链路的**成功路径根本没有测试** —— 此前只测了「锁」(并发)
+  与「分类器」(`classify_rebuild_result`),**「重建成功 → 索引可检索」这条主路径是空的**。
+  于是补了 `state::tests::rebuild_success_makes_the_index_queryable_and_status_ready`:
+  造一个最小合法题库 → bootstrap(此时状态应是「索引尚未建立」)→ 调 `rebuild_index`
+  (按钮在后台线程里做的同一件事)→ 断言 `stats.questions == 1`、状态变 `Ready{n}`、
+  且**检索真的查得到那道题**(换了连接 ≠ 换了数据,所以最后这条断言才是关键)。
+  注入「索引建到了别的文件」⇒ 该测试转红 ⇒ 有牙齿。
+  剩下没覆盖的只有「DOM 点击 → 线程」那一层。
 - 留给下一轮的第一件事:在**能拿到窗口焦点**的会话里,把「Settings → 重建索引」点一遍。
 
 ## 6. 一条教训
