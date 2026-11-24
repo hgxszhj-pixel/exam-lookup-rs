@@ -19,8 +19,8 @@ cache-first status.
 ## Commands
 
 ```bash
-# build / test / lint — the acceptance gate. Verified green on this machine:
-#   build exit 0 · 272 tests passed (engine 195 + app 64 + cli 13) · clippy 0 warnings · fmt exit 0
+# build / test / lint — the acceptance gate. Verified green on this machine at commit c5c6eb2:
+#   build exit 0 · 281 tests passed (engine 197 + app 71 + cli 13) · clippy 0 warnings · fmt exit 0
 /usr/local/bin/cargo build --workspace
 /usr/local/bin/cargo test  --locked --workspace
 /usr/local/bin/cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -37,24 +37,26 @@ cache-first status.
 /usr/local/bin/cargo run --bin exam-cli -- search --db questions.db "高空作业" --json
 /usr/local/bin/cargo run -p exam-app                                     # GUI (macOS window)
 
-# bench / smoke / parity
+# bench / smoke / parity / recall
 /usr/local/bin/cargo bench --locked -p exam-engine --bench perf          # 6 divan gates
 /usr/local/bin/cargo run -p exam-engine --example smoke_realdata -- <ROOT> /tmp/smoke.db
 bash scripts/dump_parity.sh <exam-lookup-root> /tmp/exam-parity           # Rust dump vs Python dump
+python3 scripts/recall_diff.py --data-root <exam-lookup-root> --out-dir /tmp/recall   # 检索召回差分
 ```
 
 `--data-root` is a **global** flag (`clap` `global = true`): it goes *before* the subcommand, but clap accepts it
-after too. `load`/`index`/`dump`/`tick`/`run` all require it and fail fast with
+after too. `load`/`index`/`dump`/`dump-cards`/`tick`/`run` all require it and fail fast with
 `--data-root <DIR> is required for \`<sub>\`` if it is missing.
 
 ### Where the tests live
 
-**272 tests total: engine 195 / app 64 / cli 13 — 0 `#[ignore]`.**
+**281 tests total: engine 197 / app 71 / cli 13 — 0 `#[ignore]`.** Recount with
+`cargo test --locked --workspace`; the per-module split below is a snapshot of one commit, not a promise.
 
-- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 28, `parse` 25,
+- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 30, `parse` 25,
   `search` 25, `cache` 19, `scheduler` 17, `types` 12, `source/*` 35, `perf_budget` 26, `watcher` 6, `error` 2);
-  app: 8 files (`state` 26, `wrongbook` 11, `ui/practice` 15, `atomic_write` 4, `ui/common` 3, `ui/ask` 2,
-  `ui/settings` 2, `ui/cards` 1).
+  app: 9 files (`state` 28, `wrongbook` 12, `ui/practice` 17, `atomic_write` 4, `ui/common` 3, `ui/settings` 3,
+  `ui/ask` 2, `app` 1, `ui/cards` 1).
 - **Integration** tests live in `crates/exam-cli/tests/cli_integration.rs` (13 tests) — the CLI's only coverage.
   They drive the real binary's argument handling (`--data-root` spellings normalise to one absolute path, missing
   `--data-root` fails loudly, `sources` lists every registered source, `dump` emits the expected top-level keys).
@@ -91,16 +93,16 @@ x_videos-dowloads/exam-lookup/   ← read-only Python output (banks/*.json, craw
 
 | Module | Owns | Must NOT |
 |---|---|---|
-| `types.rs` | `BankId`/`QuestionId` newtypes, `Question`, `CardItem`, `QuestionType` | parse anything |
-| `error.rs` | `EngineError` (thiserror) | swallow errors |
+| `types.rs` | `BankId`/`QuestionId` newtypes, `Question`, `CardItem`, `QuestionType`, `BankOption` | parse anything |
+| `error.rs` | `EngineError` (thiserror) + `EngineError::from_source` (keeps the typed cause as `source()`) | swallow errors |
 | `source/mod.rs` | the `Source` trait, the `Interval` tiers, the inventory registry, `load_json_bounded` | touch SQLite |
 | `source/json_banks.rs` | `banks/*.json` → questions | — |
-| `source/crawl_cards.rs` | `crawl/` Q&A material → cards | — |
+| `source/crawl_cards.rs` | `crawl/` Q&A material → cards (`_src` → `CardItem.source_note`) | — |
 | `index.rs` | `LoadOutcome`/`LoadResult` → SQLite rows + FTS tables | parse raw JSON |
-| `search.rs` | `SearchQuery` → hits | store results |
+| `search.rs` | `SearchQuery` → hits (`search` / `search_cards`) | store results |
 | `scheduler.rs` | due-selection, tick loop, failure backoff | parse |
 | `cache.rs` | `CacheStatus{Fresh,Stale,Expired}` + `CacheStore` | read source data |
-| `parse.rs` | normalization (`norm`, `stem_of`, `cjk_expand`) | parse options(选项走结构化字段) |
+| `parse.rs` | normalization (`norm`, `stem_of`, `join_answer_text`, `cjk_expand`) | parse options(选项走结构化字段) |
 | `perf_budget.rs` / `watcher.rs` | perf budgets + the gate that asserts them; `DataRootWatcher` | — |
 
 Invariants that hold across the codebase:
@@ -114,6 +116,9 @@ Invariants that hold across the codebase:
   (`next_backoff_secs`); success resets the attempt counter.
 - **Input limits are deliberate, not arbitrary**: `MAX_QUERY_BYTES = 4096` (`search.rs`) and
   `MAX_JSON_BYTES = 64 MiB` (`source/mod.rs`) bound untrusted input.
+- **Typed errors stay downcastable.** `EngineError::from_source(msg, e)` keeps the original error as `source()`,
+  so `downcast_ref` can find it again. `EngineError::other(format!("{e}"))` flattens it into a string — the type
+  is lost at that step and no later wrapping brings it back. Use `from_source` whenever the cause matters.
 - **There is no `tokio` in this workspace** — zero tokio in any `Cargo.toml`, zero `#[tokio::test]`. The
   scheduler tick loop is a blocking std-thread loop (`scheduler.rs::run_loop_for`, `std::thread::sleep` between
   ticks); a failing source is recorded as an issue while the other sources continue.
@@ -136,13 +141,18 @@ tiers: `Test` 1 s, `Realtime` 2 min, `Fast` 5 min, `Default` 10 min, `Common` 30
 `json_banks` deliberately skips `answers_*.json` (different schema — the Python side already merged answers in),
 `selftest`, and `*.json.bak`.
 
-### SQLite schema (`index.rs`, `SCHEMA_VERSION = 4`)
+### SQLite schema (`index.rs`, `SCHEMA_VERSION = 5`)
 
-Five tables: `q` (questions), `q_fts` (FTS5 virtual), `card` (Q&A material), `card_fts` (FTS5 virtual), `meta`
-(key/value). The FTS tables use `tokenize = 'unicode61 remove_diacritics 2'`. `IndexBuilder::open` sets WAL
+Five steady-state tables: `q` (questions), `q_fts` (FTS5 virtual), `card` (Q&A material), `card_fts` (FTS5 virtual),
+`meta` (key/value). The FTS tables use `tokenize = 'unicode61 remove_diacritics 2'`. `IndexBuilder::open` sets WAL
 journal mode; `rebuild` = `init_schema` + `truncate` + `populate` inside **one transaction**, so a failed rebuild
 rolls back and leaves the old index intact. `q_migrate` / `card_migrate` are transient migration helpers (copied
 into, renamed over `q`/`card`), not part of the steady-state schema.
+
+Two columns were added after v1 and are why the version keeps moving: `card.source_note` (v4 — the crawl `_src`
+attribution, kept in **its own field** so it never pollutes the `tags` classification namespace) and `q.options`
+(v5 — the option texts as JSON). v5 matters: before it, `Question.options` was silently dropped at index time and
+the practice page could only ever show A/B/C/D (R-049).
 
 ### Search strategy
 
@@ -154,6 +164,17 @@ into, renamed over `q`/`card`), not part of the steady-state schema.
 CJK has no trigram tokenizer (rusqlite's `bundled` feature lacks the extension, R-001), so Chinese is handled by
 inserting spaces between characters (`parse::cjk_expand`) plus the LIKE fallback. bm25 ordering differs from
 Python's LIKE ordering — a known, accepted deviation (R-009).
+
+### The retrieval baseline (R-009 is measured now, not just "accepted")
+
+`scripts/recall_diff.py` diffs Rust `exam-cli search` against Python `solve.py::lookup` over 960 generated
+queries. The verdict in `docs/reports/R-044-search-recall-diff.md`: **0 recall defects** ("present in the corpus,
+but Rust found nothing") in both the `mirror` and `full` rounds; all 601 differences are explained as R-009-class
+(Rust has no score floor, so it recalls wider; ordering differs). The script also **quantified R-033**: 275 / 1571
+= **17.5 %** of the corpus has CJK adjacent to ASCII, and 33 of the 120 `mixed_token` queries never get their
+expected question into the top-N. Quote that 17.5 % when someone asks how bad the CJK tokenisation is — it is a
+measurement now, not a worry. Re-run with `python3 scripts/recall_diff.py --data-root <root> --out-dir <dir>`;
+the per-query JSON (10 MB+) lands in `--out-dir`, never in the repo.
 
 ### `exam-app` (Dioxus desktop)
 
@@ -182,7 +203,8 @@ Python's LIKE ordering — a known, accepted deviation (R-009).
   (`dirs::data_dir()`), deduped by question id. Settings live in
   `~/Library/Application Support/exam-lookup-rs/settings.json` (`dirs::config_dir()`).
 - `default_data_root()` is **derived, not hardcoded**: `EXAM_LOOKUP_DATA_ROOT` (if set and non-empty) wins,
-  otherwise it is `<home>/exam-lookup` via `dirs::home_dir()`. The old hardcoded developer path is gone.
+  otherwise it is `<home>/x_videos-dowloads/exam-lookup` via `dirs::home_dir()`. The old hardcoded developer path
+  is gone.
 
 **The GUI does not use `Scheduler` or `CacheStore`** (zero references in `crates/exam-app/`). It touches the engine
 only through `search`, `search_cards`, `watch`, and `IndexBuilder::rebuild`. GUI refresh is driven by the
@@ -204,7 +226,9 @@ and will *not* follow a changed `data_root`; `sync_watcher(enabled)` restarts it
 `PARITY_THRESHOLD=1.0` only if you really want tolerance). `dump-cards` does the same for the card
 corpus (`crawl/*问答*.json`), diffed against `scripts/dump_cards.py`; the gate then compares the
 **merged answers** (Python re-merges from `answers_*.json`, Rust reads them already baked into
-`banks/`) as a third dimension.
+`banks/`) as a third dimension. So the gate covers **three dimensions** — questions, cards, merged
+answers — in 6 steps, and it runs its own self-test **first**: a green gate that cannot go red proves
+nothing.
 
 **Exit codes are part of the contract**: `index` exits non-zero when the index ends up with **zero questions**,
 and `tick` / `run` exit non-zero when any source reports an error. A command that did not do its job must not
@@ -239,10 +263,18 @@ picking up work.
   `cargo fmt --all` in the same change.
 - **Dioxus is not pinned.** `crates/exam-app/Cargo.toml` says `version = "0.7.9"` (a caret range) and the
   lockfile resolves **0.7.10**. README / R-004 claim `=0.7.9` pinning — that claim is stale.
-- **The perf budget is machine-relative.** `build_index` is capped at **21.0 ms** (`perf_budget.rs`), recalibrated
-  on this machine on 2026-11-16 (the old 28 ms / 35 ms numbers came from other machines). The same file pins the
-  regression anchor (`BUILD_INDEX_FIXED_MS = 16.845`, `BUILD_INDEX_REGRESSION_MS = 24.622`); `search_fts` is
-  2.5 ms and `search_like` 3.0 ms. Changing a threshold means re-measuring on the machine you are on.
+- **The perf budget is machine-relative, and the cap has to sit *between* the two anchors.** `build_index` is
+  capped at **21.0 ms** (`perf_budget.rs`), recalibrated on this machine on 2026-11-16 (the old 28 ms / 35 ms
+  numbers came from other machines). The same file pins the anchors (`BUILD_INDEX_FIXED_MS = 16.845`,
+  `BUILD_INDEX_REGRESSION_MS = 24.622`); `search_fts` is 2.5 ms and `search_like` 3.0 ms. The old 28 ms cap
+  would **not** have caught the historical `RETURNING` regression — that version measures 24.622 ms, under 28 but
+  over 21 — which is precisely why the number was re-measured here. `EXAM_PERF_BUDGET_SCALE` is clamped to
+  `MAX_SCALE = 1.0` (the cap may only tighten, never loosen), so CI enforces that same 21.0 ms: a shared runner
+  more than ~1.25× slower than a dev box will false-red. Changing a threshold means re-measuring on the machine
+  you are on.
+- **Two different data-root env vars, on purpose.** The GUI reads `EXAM_LOOKUP_DATA_ROOT`
+  (`state.rs::ENV_DATA_ROOT`); the scripts and the `smoke_realdata` example read **`EXAM_DATA_ROOT`**. They are
+  not interchangeable — setting one does nothing for the other.
 - **`cargo test` compiles examples but never runs them**, so `smoke_realdata` (the only consumer of the real
   1768-question data root) sits outside test coverage. Run it explicitly. The `block v0.1.6` future-incompat
   notice on every cargo command is expected noise, not a regression.
