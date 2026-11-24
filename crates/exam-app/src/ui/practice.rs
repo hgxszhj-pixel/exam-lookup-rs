@@ -9,6 +9,8 @@
 //!
 //! **读不出来的行不再被静默丢掉**(L6b),**错题本写失败会告诉用户**(L6c)。
 
+use std::collections::HashMap;
+
 use crate::state::AppState;
 use dioxus::prelude::*;
 use exam_engine::{BankOption, QuestionType};
@@ -16,6 +18,12 @@ use rusqlite::Connection;
 
 /// 一批练习题的条数。
 pub(crate) const PRACTICE_BATCH: usize = 20;
+
+/// **一页显示几道题**。
+///
+/// 用户要求:一题一题地翻太慢,一页 5 道更好(2026-11-21)。批次仍是 20 道
+/// (一次「下一组」换一批),页只是批次内的切分单位。
+pub(crate) const PRACTICE_PAGE_SIZE: usize = 5;
 
 /// 选一批题目的窗口起点(纯函数,可单测)。
 ///
@@ -174,8 +182,15 @@ pub(crate) fn wrong_answer_message(
 #[derive(Clone, Copy)]
 struct PracticeUi {
     questions: Signal<Vec<PracticeQuestion>>,
-    idx: Signal<usize>,
-    picked: Signal<Option<String>>,
+    /// 当前是批次里的**第几页**(每页 `PRACTICE_PAGE_SIZE` 道题)。
+    page: Signal<usize>,
+    /// 每道题各自选了哪个选项:**题目 id → 选项 key**。
+    ///
+    /// 此前是「当前这一题选了什么」(单个 `Option<String>`)—— 一页一道题时够用,
+    /// 一页多道题就不够了(每题要各选各的,翻页回来还得保留)。
+    picked: Signal<HashMap<String, String>>,
+    /// 最近一次判分的结果:**题目 id → 对/错**(用于在题号旁显示 ✓/✗)。
+    graded: Signal<HashMap<String, bool>>,
     score: Signal<(usize, usize)>,
     total: Signal<usize>,
     offset: Signal<usize>,
@@ -191,6 +206,88 @@ impl PracticeUi {
     /// 当前批次在题库里的起始偏移。
     fn offset(&self) -> usize {
         *self.offset.read()
+    }
+
+    /// 当前是批次里的第几页。
+    fn page(&self) -> usize {
+        *self.page.read()
+    }
+
+    /// (答对, 已判分) —— 已判分的题数只统计**已作答**的。
+    fn score(&self) -> (usize, usize) {
+        *self.score.read()
+    }
+}
+
+/// 本页的题目区间(闭区间下标 `[start, end)`)。
+///
+/// 越界时收敛到批次末尾 —— 最后一页可能不足 5 道。
+fn page_bounds(total_in_batch: usize, page: usize) -> (usize, usize) {
+    if total_in_batch == 0 {
+        return (0, 0);
+    }
+    let start = (page * PRACTICE_PAGE_SIZE).min(total_in_batch);
+    let end = (start + PRACTICE_PAGE_SIZE).min(total_in_batch);
+    (start, end)
+}
+
+/// 判一页:返回 (对, 参与判分的题数, 该进错题本的 (题, 用户答案))。
+///
+/// **只判已作答的题** —— 没选的题不算错(用户可能只做了一部分就提交)。
+fn grade_page(
+    qs: &[PracticeQuestion],
+    picked: &HashMap<String, String>,
+) -> (usize, usize, Vec<(PracticeQuestion, String)>) {
+    let mut right = 0usize;
+    let mut total = 0usize;
+    let mut wrong = Vec::new();
+    for q in qs {
+        let Some(pick) = picked.get(&q.id) else {
+            continue;
+        };
+        total += 1;
+        if is_correct(&q.correct, pick, &q.qtype) {
+            right += 1;
+        } else {
+            wrong.push((q.clone(), pick.clone()));
+        }
+    }
+    (right, total, wrong)
+}
+
+/// 提交本页:判分 + 错题入库 + 翻到下一页。
+///
+/// 按钮和 Enter 键共用它 —— 按钮上写着「(Enter)」,那就得真的能按。
+fn submit_page(state: &AppState, mut ui: PracticeUi) {
+    let qs = ui.questions.read().clone();
+    let (start, end) = page_bounds(qs.len(), ui.page());
+    let (r, t, wrong) = grade_page(&qs[start..end], &ui.picked.read().clone());
+    let (mut sr, mut st) = ui.score();
+    sr += r;
+    st += t;
+    let mut marks: HashMap<String, bool> = HashMap::new();
+    let mut msg = format!("本页 {r}/{t} 正确");
+    for (q, pick) in wrong {
+        marks.insert(q.id.clone(), false);
+        // 错题本写失败要**说出来**(L6c)—— 旧实现 `let _ = ...` 把错误吞了,
+        // 用户以为进错题本了,其实没有。
+        let wb = state.wrong_book.add(&q.id, &q.src, &q.stem, &pick);
+        msg.push_str(&format!(
+            "; {}",
+            wrong_answer_message(&q.correct, &pick, wb)
+        ));
+    }
+    for q in &qs[start..end] {
+        if ui.picked.read().contains_key(&q.id) {
+            marks.insert(q.id.clone(), true);
+        }
+    }
+    ui.graded.write().extend(marks);
+    ui.score.set((sr, st));
+    ui.last_action.set(Some(msg));
+    // 翻到下一页;本页已是最后一张就停在原地。
+    if end < qs.len() {
+        ui.page.set(ui.page() + 1);
     }
 }
 
@@ -238,8 +335,9 @@ fn load_batch(state: &AppState, offset: usize, mut ui: PracticeUi) {
             ui.questions.set(batch.questions);
             ui.total.set(total);
             ui.offset.set(offset);
-            ui.idx.set(0);
-            ui.picked.set(None);
+            ui.page.set(0);
+            ui.picked.set(HashMap::new());
+            ui.graded.set(HashMap::new());
             ui.score.set((0, 0));
             ui.last_action.set(Some(msg));
         }
@@ -251,29 +349,52 @@ fn load_batch(state: &AppState, offset: usize, mut ui: PracticeUi) {
 pub fn PracticePage() -> Element {
     let state = use_context::<AppState>();
     let questions: Signal<Vec<PracticeQuestion>> = use_signal(Vec::new);
-    let mut idx: Signal<usize> = use_signal(|| 0usize);
-    let mut picked: Signal<Option<String>> = use_signal(|| Option::<String>::None);
-    let mut score: Signal<(usize, usize)> = use_signal(|| (0usize, 0usize));
+    let page: Signal<usize> = use_signal(|| 0usize);
+    let mut picked: Signal<HashMap<String, String>> = use_signal(HashMap::new);
+    let graded: Signal<HashMap<String, bool>> = use_signal(HashMap::new);
+    let score: Signal<(usize, usize)> = use_signal(|| (0usize, 0usize));
     let mut exit = use_signal(|| false);
-    let mut last_action = use_signal(|| Option::<String>::None);
+    let last_action = use_signal(|| Option::<String>::None);
     // 批次窗口:L6 —— 题目有序、可翻页,不再是固定的前 20 题。
     let total: Signal<usize> = use_signal(|| 0usize);
     let offset: Signal<usize> = use_signal(|| 0usize);
 
     let ui = PracticeUi {
         questions,
-        idx,
+        page,
         picked,
+        graded,
         score,
         total,
         offset,
         last_action,
     };
 
+    // 本页区间与已作答数 —— 一页 `PRACTICE_PAGE_SIZE` 道题(用户要求:一页 5 道)。
+    let (page_start, page_end) = page_bounds(questions.read().len(), page());
+    let page_len = page_end.saturating_sub(page_start);
+    let answered = {
+        let picks = picked.read();
+        questions.read()[page_start..page_end]
+            .iter()
+            .filter(|q| picks.contains_key(&q.id))
+            .count()
+    };
+
     rsx! {
         main {
             id: "main",
             style: "max-width:760px; margin:0 auto; padding:24px 16px;",
+            // Enter = 提交本页(按钮上写着 "(Enter)",就得真的能按)。
+            // 事件从 router 的容器冒泡过来(那边有 autofocus + tabindex)。
+            onkeydown: {
+                let state = state.clone();
+                move |e: Event<KeyboardData>| {
+                    if e.key() == Key::Enter {
+                        submit_page(&state, ui);
+                    }
+                }
+            },
             div {
                 style: "display:flex; align-items:center; gap:8px; margin-bottom:16px;",
                 button {
@@ -303,7 +424,7 @@ pub fn PracticePage() -> Element {
                 }
                 span { style: "color:var(--muted);",
                     if !questions.read().is_empty() {
-                        "进度 {idx()+1}/{questions.read().len()} 得分 {score().0}/{score().1}"
+                        "进度 第 {page_start + 1}-{page_end}/{questions.read().len()} 题 得分 {score().0}/{score().1}"
                     } else {
                         "未加载"
                     }
@@ -323,103 +444,105 @@ pub fn PracticePage() -> Element {
             }
             if exit() {
                 p { style: "color:var(--muted);", "已退出。" }
-            } else if let Some(q) = questions.read().get(idx()) {
+            } else if questions.read().is_empty() {
+                p { style: "color:var(--muted);", "点「加载题目」开始练习。" }
+            } else {
+                // 一页 `PRACTICE_PAGE_SIZE` 道题(用户 2026-11-21 要求:一页 5 道,
+                // 一题一题翻太慢)。批次仍是 20 道,页只是批次内的切分单位。
                 div {
-                    style: "border:1px solid var(--border); border-radius:8px; padding:16px; background:var(--card);",
-                    div { style: "color:var(--muted); font-size:12px;", "{q.src} · {q.id}" }
-                    h2 { style: "margin:8px 0;", "{q.stem}" }
-                    p {
-                        style: "color:var(--muted);",
-                        if q.options.is_empty() {
-                            "按 A/B/C/D 选答,点击 提交"
-                        } else {
-                            "选择一个答案,点击 提交"
-                        }
-                    }
-                    // 选项:题库里有就用**真实选项文本**(多选题没有文本就没法答);
-                    // 老库/判断题没有选项时才退回 A/B/C/D 字母。
-                    div {
-                        style: if q.options.is_empty() {
-                            "display:flex; gap:8px; margin-top:12px;"
-                        } else {
-                            "display:flex; flex-direction:column; gap:6px; margin-top:12px;"
-                        },
-                        if q.options.is_empty() {
-                            for opt in ["A", "B", "C", "D"] {
-                                button {
-                                    class: if picked() == Some(opt.to_string()) { "primary" } else { "" },
-                                    onclick: move |_| picked.set(Some(opt.to_string())),
-                                    "{opt}"
-                                }
-                            }
-                        } else {
-                            for opt in q.options.iter() {
-                                {
-                                    let key = opt.key.clone();
-                                    let text = opt.text.clone();
-                                    rsx! {
-                                        button {
-                                            class: if picked() == Some(key.clone()) { "primary" } else { "" },
-                                            style: "text-align:left; white-space:normal; padding:8px 10px; line-height:1.5;",
-                                            onclick: move |_| picked.set(Some(key.clone())),
-                                            "{key}. {text}"
+                    style: "display:flex; flex-direction:column; gap:16px;",
+                    for (i, q) in questions.read()[page_start..page_end].iter().enumerate() {
+                        {
+                            let qid = q.id.clone();
+                            let picked_now = picked.read().get(&q.id).cloned();
+                            let verdict = graded.read().get(&q.id).copied();
+                            rsx! {
+                                div {
+                                    key: "{q.id}",
+                                    style: "border:1px solid var(--border); border-radius:8px; padding:16px; background:var(--card);",
+                                    div {
+                                        style: "display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px;",
+                                        span { "第 {page_start + i + 1} 题 · {q.src} · {q.id}" }
+                                        span { style: "flex:1;" }
+                                        if let Some(ok) = verdict {
+                                            span {
+                                                style: if ok { "color:var(--success);" } else { "color:var(--danger);" },
+                                                if ok { "✓ 答对" } else { "✗ 答错(正确答案 {q.correct})" }
+                                            }
+                                        }
+                                    }
+                                    h2 { style: "margin:8px 0;", "{q.stem}" }
+                                    div {
+                                        style: if q.options.is_empty() {
+                                            "display:flex; gap:8px; margin-top:12px;"
+                                        } else {
+                                            "display:flex; flex-direction:column; gap:6px; margin-top:12px;"
+                                        },
+                                        if q.options.is_empty() {
+                                            for opt in ["A", "B", "C", "D"] {
+                                                {
+                                                    let qid = qid.clone();
+                                                    let k = opt.to_string();
+                                                    rsx! {
+                                                        button {
+                                                            class: if picked_now == Some(k.clone()) { "primary" } else { "" },
+                                                            onclick: move |_| { picked.write().insert(qid.clone(), k.clone()); },
+                                                            "{k}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            for opt in q.options.iter() {
+                                                {
+                                                    let qid = qid.clone();
+                                                    let key = opt.key.clone();
+                                                    let text = opt.text.clone();
+                                                    rsx! {
+                                                        button {
+                                                            class: if picked_now == Some(key.clone()) { "primary" } else { "" },
+                                                            style: "text-align:left; white-space:normal; padding:8px 10px; line-height:1.5;",
+                                                            onclick: move |_| { picked.write().insert(qid.clone(), key.clone()); },
+                                                            "{key}. {text}"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
-                    div { style: "margin-top:12px;",
-                        button {
-                            class: "primary",
-                            onclick: {
-                                let state = state.clone();
-                                move |_| {
-                                    let qs = questions.read().clone();
-                                    let p = picked();
-                                    if let (Some(cur), Some(pick)) = (qs.get(idx()), p) {
-                                        let ok = is_correct(&cur.correct, &pick, &cur.qtype);
-                                        let (mut r, mut t) = score();
-                                        t += 1;
-                                        if ok {
-                                            r += 1;
-                                            last_action.set(Some(format!("✓ 答对 ({pick})")));
-                                        } else {
-                                            // 错题本写失败要**说出来**(L6c)——
-                                            // 旧实现 `let _ = ...` 把错误吞了,
-                                            // 用户以为进错题本了,其实没有。
-                                            let wb = state.wrong_book.add(&cur.id, &cur.src, &cur.stem, &pick);
-                                            last_action.set(Some(wrong_answer_message(&cur.correct, &pick, wb)));
-                                        }
-                                        score.set((r, t));
-                                        if idx() + 1 < qs.len() {
-                                            idx.set(idx() + 1);
-                                            picked.set(None);
-                                        } else {
-                                            last_action.set(Some(format!("刷题完成:{r}/{t}")));
-                                        }
-                                    }
-                                }
-                            },
-                            disabled: picked().is_none(),
-                            "提交 (Enter)"
-                        }
-                    }
-                    if let Some(msg) = last_action() {
-                        p {
-                            style: if msg.starts_with("✓") {
-                                "margin-top:12px; color:var(--success);"
-                            } else if msg.starts_with("✗") || msg.contains("失败") {
-                                "margin-top:12px; color:var(--danger);"
-                            } else {
-                                "margin-top:12px; color:var(--muted);"
-                            },
-                            "{msg}"
                         }
                     }
                 }
-            } else if let Some(msg) = last_action() {
-                p { "{msg}" }
+                // 提交本页:一次判本页里**已作答**的题(没作答的不算错)。
+                div {
+                    style: "display:flex; gap:12px; align-items:center; margin-top:16px;",
+                    button {
+                        class: "primary",
+                        onclick: {
+                            let state = state.clone();
+                            move |_| submit_page(&state, ui)
+                        },
+                        disabled: answered == 0,
+                        "提交本页 (Enter)"
+                    }
+                    span { style: "color:var(--muted); font-size:12px;",
+                        "本页已作答 {answered}/{page_len} 题 · 第 {page_start + 1}-{page_end} 题 / 共 {questions.read().len()} 题"
+                    }
+                }
+                if let Some(msg) = last_action() {
+                    p {
+                        style: if msg.starts_with("✓") {
+                            "margin-top:12px; color:var(--success);"
+                        } else if msg.starts_with("✗") || msg.contains("失败") {
+                            "margin-top:12px; color:var(--danger);"
+                        } else {
+                            "margin-top:12px; color:var(--muted);"
+                        },
+                        "{msg}"
+                    }
+                }
             }
         }
     }
@@ -720,6 +843,44 @@ mod batch_tests {
             rusqlite::params![id, qtype, question, answer, src],
         )
         .expect("插入");
+    }
+
+    /// 一页 5 道(用户要求):批次 20 道 ⇒ 4 页;最后不满一页时收敛。
+    #[test]
+    fn page_bounds_splits_a_batch_into_pages_of_five() {
+        assert_eq!(PRACTICE_PAGE_SIZE, 5);
+        assert_eq!(page_bounds(20, 0), (0, 5));
+        assert_eq!(page_bounds(20, 1), (5, 10));
+        assert_eq!(page_bounds(20, 3), (15, 20));
+        // 最后一页不满
+        assert_eq!(page_bounds(7, 1), (5, 7));
+        // 页号越界(批次变短)不越界
+        assert_eq!(page_bounds(7, 9), (7, 7));
+        assert_eq!(page_bounds(0, 0), (0, 0));
+    }
+
+    /// 判一页:只判**已作答**的题;没作答的不算错。
+    #[test]
+    fn grade_page_only_counts_answered_questions() {
+        let mk = |id: &str, correct: &str| PracticeQuestion {
+            id: id.to_string(),
+            src: "bankA".into(),
+            stem: format!("题干 {id}"),
+            correct: correct.to_string(),
+            qtype: QuestionType::Single,
+            options: vec![],
+        };
+        let qs = vec![mk("q1", "A"), mk("q2", "B"), mk("q3", "C")];
+        let mut picked = HashMap::new();
+        picked.insert("q1".to_string(), "A".to_string()); // 对
+        picked.insert("q3".to_string(), "B".to_string()); // 错(q3 正确答案是 C)
+
+        let (right, total, wrong) = grade_page(&qs, &picked);
+        assert_eq!(total, 2, "只判已作答的 2 题(q2 没选不算错)");
+        assert_eq!(right, 1);
+        assert_eq!(wrong.len(), 1);
+        assert_eq!(wrong[0].0.id, "q3");
+        assert_eq!(wrong[0].1, "B");
     }
 
     /// 选项文本必须**一路带到 UI**(schema 5)。
