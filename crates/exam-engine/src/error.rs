@@ -160,4 +160,22 @@ mod tests {
             "`other(String)` 本来就保不住类型 —— 想保住就用 `from_source`"
         );
     }
+
+    /// `from_source` 必须装得下**真实的** `rusqlite::Error`。
+    ///
+    /// 上面那条测试用的是 `FakeSqliteError` —— 它证明的是 `from_source` 这个
+    /// **机制**能工作,没能证明「真的 SQLite 错误能装进去」。这里补一条真的:
+    /// `rusqlite::Error` 内部有 `Box<dyn Error + Send + Sync>` 变体,
+    /// 如果它不满足 `Send + Sync`,`from_source` 的 bound 会在**编译期**挡住
+    /// 调用方 —— 这正是想要的:类型保不住就在编译期暴露,而不是运行时悄悄丢掉。
+    #[test]
+    fn engine_error_from_source_accepts_real_rusqlite_error() {
+        let err = EngineError::from_source("open db", rusqlite::Error::InvalidColumnIndex(3));
+
+        let src = err.source().expect("source 必须存在");
+        assert!(
+            src.downcast_ref::<rusqlite::Error>().is_some(),
+            "source 必须能 downcast 回 `rusqlite::Error`"
+        );
+    }
 }
