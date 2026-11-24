@@ -49,6 +49,7 @@
 | **U4** | **engine 收口** —— 5 处同款 bank 过滤 SQL 片段;约 95 处 `EngineError::other(format!(...))` 仍拍平类型 | `crates/exam-engine/**` | ⏳ |
 | **U5** | **GUI 点击链路测试** —— 「DOM 点击 → 线程」那一环(上一轮明确缺) | 待 U2 落地后定 | ⏳ |
 | **U6** | **`CLAUDE.md` 再刷新一次** —— T20 写完它之后又落了 ~20 个 commit;实测它仍写「272 tests」(实际 **283**),且**完全没提** `recall_diff.py` / `dump_cards.py` / `CardItem.source_note` / `EngineError::from_source` / perf 阈值重标定 —— 而这是**每个新会话第一份读的文件** | `CLAUDE.md`(仓库根) | ⏳ |
+| **U7** | **perf 门禁改成机器无关** —— ⚠ **本轮新发现,是 2026-11-16 那次改阈值的副作用**:阈值 28 → 21.0 ms 把 CI perf job 的容忍度从「runner 慢 1.66×」压到「**慢 1.25×**」—— 共享 runner 只要比开发机慢 25% 就误红;且 `ci.yml` 的注释还在写旧的 28 ms / 33.3 ms / 「>1.6×」。修法:bench 里同时量「生产路径」与「`RETURNING` 慢变体」,按**比值**判红(机器无关),而不是拿绝对阈值跟另一个机器上的常数比 | `crates/exam-engine/benches/perf.rs` · `src/perf_budget.rs` · `src/index.rs`(需 `RowidStrategy` 开关)· `.github/workflows/ci.yml` | ⏳ **阻塞于 U4**(都归 U4 的 `crates/exam-engine/**`) |
 
 ### 2.2 阻塞关系
 
