@@ -43,6 +43,12 @@ import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
+# 同目录模块(`parity_gate`)要先能 import —— 不管从哪个 cwd 跑本脚本。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from parity_gate import gate_passes as _gate_passes_impl  # noqa: E402
+from parity_gate import gate_reasons as _gate_reasons  # noqa: E402
+
 # Rust 端 `QuestionType::Unknown` 的字符串形式;语义上等于「没有类型」
 UNKNOWN_TYPE = "unknown"
 
@@ -970,30 +976,13 @@ def _red_cases(
 
 
 def gate_passes(res: Dict[str, Any], threshold: float) -> bool:
-    """门禁判定。
+    """门禁判定(自测路径用)。
 
-    分母为 0 一律判红(否则又是一道永远绿的空门禁);题目差异率超阈值 → 判红;
-    题目顺序不一致 / bank meta 漂移 / total_questions 不一致 → 判红
-    (这些是结构性差异,不适用「按题目数摊薄的百分比」阈值)。
-
-    C-04:顺序维度**一个 bank 都没核对过** ⇒ 这个维度不可测 ⇒ 判红。
-    「不可测」不等于「没问题」——把没量过的东西报成 0 就是说谎(H2)。
+    **判定逻辑只有一份** —— 在 `parity_gate.gate_reasons()` 里
+    (2026-11-20 审计 §5.2b 第 20 条:以前这里和 `main()` 里三个 mode 分支
+    各写一份判定,今天等价但会漂移)。本函数只是它的布尔外壳。
     """
-    if res["total"] == 0:
-        return False
-    if res["pct"] > threshold:
-        return False
-    if res.get("order_mismatched", 0) > 0:
-        return False
-    if res.get("meta_mismatched", 0) > 0:
-        return False
-    if res.get("total_questions_problems"):
-        return False
-    if "order_checked" in res and res["order_checked"] == 0:
-        return False
-    if res.get("structural"):
-        return False
-    return True
+    return _gate_passes_impl(res, threshold, "questions")
 
 
 def _run_cli(
@@ -1326,20 +1315,8 @@ def main(argv: List[str]) -> int:
             for s in res[key]:
                 print(f"  - {s}")
 
-        if res["total"] == 0:
-            reasons.append("分母为 0 —— 没有可比较的题目,门禁无法判定")
-        if res["pct"] > args.threshold:
-            reasons.append(f"题目差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
-        if res["order_mismatched"] > 0:
-            reasons.append(f"{res['order_mismatched']} 处题目顺序不一致")
-        if res["meta_mismatched"] > 0:
-            reasons.append(f"{res['meta_mismatched']} 个 bank 的 meta 不一致")
-        if tq_problems:
-            reasons.extend(tq_problems)
-        if res["order_checked"] == 0:
-            reasons.append(
-                "顺序维度未检查(配对降级)—— 不能把「没检查」读成「检查过且没问题」"
-            )
+        # 判红判定**只有一份**(见 `parity_gate.gate_reasons`)。
+        reasons.extend(_gate_reasons(res, args.threshold, "questions"))
 
     elif args.mode == "cards":
         res = compare_cards(py, rust)
@@ -1358,11 +1335,8 @@ def main(argv: List[str]) -> int:
             print(f"  _meta.total_cards: python={tc['python']}, rust={tc['rust']} ✓")
         for s in res["samples"]:
             print(f"  - {s}")
-        if res["total"] == 0:
-            reasons.append("分母为 0 —— 没有可比较的卡片,门禁无法判定")
-        if res["pct"] > args.threshold:
-            reasons.append(f"卡片差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
-        reasons.extend(res["structural"])
+        # 判红判定**只有一份**(见 `parity_gate.gate_reasons`)。
+        reasons.extend(_gate_reasons(res, args.threshold, "cards"))
 
     else:  # answers
         res = compare_answers(py, rust)
@@ -1378,14 +1352,8 @@ def main(argv: List[str]) -> int:
             print(f"  ! {'; '.join(res['structural'])}")
         for s in res["samples"]:
             print(f"  - {s}")
-        if res["total"] == 0:
-            reasons.append(
-                "分母为 0 —— 没有被合并覆盖的题,门禁无法判定"
-                "(python 侧 dump 是不是没用 `--with-answers` 生成的?)"
-            )
-        if res["pct"] > args.threshold:
-            reasons.append(f"合并答案差异率 {res['pct']:.2f}% > 阈值 {args.threshold:.2f}%")
-        reasons.extend(res["structural"])
+        # 判红判定**只有一份**(见 `parity_gate.gate_reasons`)。
+        reasons.extend(_gate_reasons(res, args.threshold, "answers"))
 
     if reasons:
         print("❌ parity FAIL:" + "; ".join(reasons), file=sys.stderr)
