@@ -1542,7 +1542,6 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "dioxus-router",
- "dioxus-router-macro",
  "dioxus-ssr",
  "dirs 5.0.1",
  "exam-engine",
@@ -1565,11 +1564,8 @@ dependencies = [
  "clap",
  "exam-engine",
  "rusqlite",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
- "tracing",
  "tracing-subscriber",
 ]
 

@@ -12,12 +12,12 @@ path = "src/main.rs"
 
 [dependencies]
 exam-engine = { path = "../exam-engine" }
-serde.workspace = true
+# 注:`serde` / `thiserror` / `tracing` 三个依赖在整个 crate 里**一次都没用**
+# (grep 0 命中,src/ 与 tests/ 都查过)—— 未使用的依赖是「不需要的东西」,去掉。
+# `serde_json` 要留(dump 的 JSON 输出用)。
 serde_json.workspace = true
-thiserror.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 rusqlite.workspace = true
 
