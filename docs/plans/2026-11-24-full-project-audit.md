@@ -48,6 +48,7 @@
 | **U3** | **Python 脚本卫生** —— `parity_check.py` 1399 行 / `recall_diff.py` 1241 行(仓库自己 800 行上限);判红规则**两份实现**;`recall_diff.py` 的 `explain()` 收 9 个位置参数、4 个裸 bool 成群出现 | `scripts/**` | ⏳ |
 | **U4** | **engine 收口** —— 5 处同款 bank 过滤 SQL 片段;约 95 处 `EngineError::other(format!(...))` 仍拍平类型 | `crates/exam-engine/**` | ⏳ |
 | **U5** | **GUI 点击链路测试** —— 「DOM 点击 → 线程」那一环(上一轮明确缺) | 待 U2 落地后定 | ⏳ |
+| **U6** | **`CLAUDE.md` 再刷新一次** —— T20 写完它之后又落了 ~20 个 commit;实测它仍写「272 tests」(实际 **283**),且**完全没提** `recall_diff.py` / `dump_cards.py` / `CardItem.source_note` / `EngineError::from_source` / perf 阈值重标定 —— 而这是**每个新会话第一份读的文件** | `CLAUDE.md`(仓库根) | ⏳ |
 
 ### 2.2 阻塞关系
 
@@ -55,10 +56,11 @@
 U1(审计) ──▶ U5(按审计结论补测试/修缺陷)
 U2 ──┐
 U3 ──┼──▶ 集成分支跑一次 code-review(两轴)
-U4 ──┘
+U4 ──┤
+U6 ──┘
 ```
 
-U2 / U3 / U4 文件集互不重叠,可并发。U1 只读,与谁都不冲突。
+U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突。
 
 ---
 
