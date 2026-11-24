@@ -13,7 +13,6 @@ path = "src/lib.rs"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-anyhow.workspace = true
 inventory.workspace = true
 tracing.workspace = true
 rusqlite.workspace = true

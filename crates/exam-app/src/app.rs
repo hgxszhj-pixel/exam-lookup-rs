@@ -121,6 +121,8 @@ mod ssr_tests {
             db_path: dir.path().join("test.db"),
             theme: crate::state::Theme::System,
             auto_rebuild: false,
+            // 错题本也指向临时目录 —— 默认位置在用户的应用数据目录里,不可重定向。
+            wrong_book_path: Some(dir.path().join("wrong.json")),
         };
         let state = AppState::bootstrap_from(settings);
 

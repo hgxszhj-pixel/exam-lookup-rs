@@ -79,7 +79,11 @@ fn dump_all_pages() {
     }
 
     std::fs::write(format!("{dir}/ask.html"), render_page(ask, fixture_state())).unwrap();
-    std::fs::write(format!("{dir}/cards.html"), render_page(cards, fixture_state())).unwrap();
+    std::fs::write(
+        format!("{dir}/cards.html"),
+        render_page(cards, fixture_state()),
+    )
+    .unwrap();
     std::fs::write(
         format!("{dir}/settings.html"),
         render_page(settings, fixture_state()),
@@ -98,7 +102,11 @@ fn dump_all_pages() {
         ("error", DbStatus::Error("boom".into())),
     ];
     for (name, status) in statuses {
-        std::fs::write(format!("{dir}/badge-{name}.html"), render_bare(badge, status.clone())).unwrap();
+        std::fs::write(
+            format!("{dir}/badge-{name}.html"),
+            render_bare(badge, status.clone()),
+        )
+        .unwrap();
         std::fs::write(
             format!("{dir}/banner-{name}.html"),
             render_bare(banner, status.clone()),

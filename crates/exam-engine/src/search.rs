@@ -340,7 +340,13 @@ fn try_like_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     let mapper = map_card_hit(MatchKind::Like);
     let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![like_pat, like_pat, bank_null, bank_eq, q.limit as i64])
+        .query(params![
+            like_pat,
+            like_pat,
+            bank_null,
+            bank_eq,
+            q.limit as i64
+        ])
         .map_err(|e| EngineError::from_source("query like card", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows
@@ -911,11 +917,7 @@ mod tests {
             &SearchQuery::new("共同片段").with_bank("a").with_limit(10),
         )
         .unwrap();
-        assert_eq!(
-            hits.len(),
-            1,
-            "过滤到 bank 'a' 应只剩 1 条,实际: {hits:?}"
-        );
+        assert_eq!(hits.len(), 1, "过滤到 bank 'a' 应只剩 1 条,实际: {hits:?}");
         assert_eq!(hits[0].src, "a");
     }
 
@@ -951,11 +953,7 @@ mod tests {
                 .with_limit(10),
         )
         .unwrap();
-        assert_eq!(
-            hits.len(),
-            1,
-            "过滤到 甲-问答 应只剩 1 条,实际: {hits:?}"
-        );
+        assert_eq!(hits.len(), 1, "过滤到 甲-问答 应只剩 1 条,实际: {hits:?}");
         assert_eq!(hits[0].src, "甲-问答");
     }
 

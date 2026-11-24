@@ -53,6 +53,15 @@ pub fn WrongBookPage() -> Element {
                     "全部清空"
                 }
             }
+            // 错题本文件损坏过:原始字节被挪成了 `.corrupt` 备份。
+            // **必须让用户看见** —— 否则「历史被恢复」这件事只有日志知道,
+            // 用户只会看到一本空的错题本,以为历史凭空消失了(R-024 的承诺,R-056 补上)。
+            if let Some(backup) = state.wrong_book.recovered_from_corrupt() {
+                div {
+                    style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--danger); border-radius:6px; color:var(--danger);",
+                    "检测到错题本文件损坏 —— 原始数据已保存在:{backup:?};历史条目需手动从该文件恢复。"
+                }
+            }
             // 确认条:确认 / 取消。数据只在「确认」这一支被清掉。
             if confirm_clear() {
                 div {
@@ -132,5 +141,32 @@ pub fn WrongBookPage() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    //! 用 dioxus-ssr 渲染 WrongBookPage → 关键结构断言。
+    use super::*;
+    use crate::ui::test_support::{fixture_state_with_corrupt_wrong_book, render_page};
+
+    /// 错题本文件损坏过 → 页面必须**显示**这条通知。
+    ///
+    /// R-024 承诺「损坏时原始字节存证 + 报警」,但 `recovered_from_corrupt()`
+    /// 只进了日志,用户看不到 —— 用户只会看到一本空的错题本,以为历史凭空消失。
+    #[test]
+    fn wrong_page_shows_the_corrupt_backup_notice() {
+        fn page() -> Element {
+            rsx! { WrongBookPage {} }
+        }
+        let html = render_page(page, fixture_state_with_corrupt_wrong_book());
+        assert!(
+            html.contains("检测到错题本文件损坏"),
+            "损坏通知必须显示给用户:{html}"
+        );
+        assert!(
+            html.contains(".corrupt"),
+            "通知里要给出备份文件的位置:{html}"
+        );
     }
 }

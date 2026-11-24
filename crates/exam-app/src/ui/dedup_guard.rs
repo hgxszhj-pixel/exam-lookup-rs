@@ -47,7 +47,10 @@ fn occurrences_in(file: &str, needle: &str) -> usize {
 
 /// 所有被盯着的文件里 `needle` 出现的总次数。
 fn occurrences(needle: &str) -> usize {
-    WATCHED.iter().map(|(_, src)| src.matches(needle).count()).sum()
+    WATCHED
+        .iter()
+        .map(|(_, src)| src.matches(needle).count())
+        .sum()
 }
 
 /// 搜索框那一段(输入框 + 防抖 + 代际号 + 空态 + 命中外壳)必须**只写一次**。

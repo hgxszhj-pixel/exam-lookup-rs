@@ -140,6 +140,11 @@ impl WrongBookStore {
 
     /// 若加载时发现主文件损坏,返回保存了原始字节的备份路径。
     #[allow(dead_code)] // UI 还没接线:先让「静默变空」这件事可观测
+    /// 这个错题本用的是**哪个文件** —— 测试要靠它证明「没碰用户的真实数据」。
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn recovered_from_corrupt(&self) -> Option<&Path> {
         self.corrupt_backup.as_deref()
     }

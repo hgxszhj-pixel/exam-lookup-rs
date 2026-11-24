@@ -56,6 +56,16 @@ pub struct AppSettings {
     pub theme: Theme,
     pub data_root: PathBuf,
     pub db_path: PathBuf,
+    /// 错题本文件在哪;`None` = 用应用数据目录下的默认位置
+    /// (`dirs::data_dir()`,**不可重定向**)。
+    ///
+    /// 这个字段存在的理由:**测试必须能指向临时目录**。
+    /// 旧实现里 `bootstrap_from` 无条件走默认路径 ⇒ 每个 app 测试都会去
+    /// **读**用户的真实 `wrong.json`;而文件损坏时 `WrongBookStore::load_from`
+    /// 会把损坏的原始文件 **rename 成 `.corrupt` 备份** ⇒
+    /// 在真实文件恰好损坏的机器上,`cargo test` 会动用户的文件。
+    /// (和 `data_root` / `db_path` 同一类:都是「东西放哪」。)
+    pub wrong_book_path: Option<PathBuf>,
     /// data_root 文件变化时是否自动 rebuild_index(Phase M)
     pub auto_rebuild: bool,
 }
@@ -66,6 +76,7 @@ impl Default for AppSettings {
             theme: Theme::System,
             data_root: default_data_root(),
             db_path: default_db_path(),
+            wrong_book_path: None,
             auto_rebuild: false,
         }
     }
@@ -241,7 +252,11 @@ impl AppState {
     pub fn bootstrap_from(settings: AppSettings) -> Self {
         let auto_rebuild_enabled = settings.auto_rebuild;
         let data_root = settings.data_root.clone();
-        let wrong_book = WrongBookStore::load_or_default();
+        // 错题本路径:settings 指定了就用它(测试指临时目录),否则用应用数据目录下的默认位置。
+        let wrong_book = match &settings.wrong_book_path {
+            Some(p) => WrongBookStore::load_from(p.clone()),
+            None => WrongBookStore::load_or_default(),
+        };
         let db_path = settings.db_path.clone();
         let db: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
         // 父目录可能还不存在(首次运行 + 默认路径在应用数据目录里)→ 先建出来。
@@ -768,6 +783,9 @@ fn load_settings_at(path: &Path) -> SettingsLoad {
             db_path: PathBuf::from(parsed.db_path),
             // 缺失视为 false(老 settings.json 无此字段)— 兼容向前
             auto_rebuild: parsed.auto_rebuild,
+            // 错题本路径**不落盘**(settings.json 里没有这一项)——
+            // 它是每次启动的覆盖,默认走应用数据目录;测试用它指向临时目录。
+            wrong_book_path: None,
         }),
         Err(e) => SettingsLoad::Corrupt {
             path: path.to_path_buf(),
@@ -834,6 +852,9 @@ mod tests {
         AppState::bootstrap_from(AppSettings {
             data_root: dir.path().to_path_buf(),
             db_path: dir.path().join("idx.db"),
+            // 错题本也必须指向临时目录 —— 否则测试会读(损坏时还会 rename)
+            // 用户的真实 `~/Library/Application Support/exam-lookup-rs/wrong.json`。
+            wrong_book_path: Some(dir.path().join("wrong.json")),
             auto_rebuild: false,
             ..Default::default()
         })
@@ -845,6 +866,54 @@ mod tests {
             assert_eq!(AppSettings::theme_from_str(t.as_str()), t);
         }
         assert_eq!(AppSettings::theme_from_str("bogus"), Theme::System);
+    }
+
+    /// 测试的 AppState **不许**用用户的真实错题本。
+    ///
+    /// 旧实现里 `bootstrap_from` 无条件走 `WrongBookStore::load_or_default()`
+    /// → `dirs::data_dir()/exam-lookup-rs/wrong.json`,**不可重定向**。
+    /// 而文件损坏时 `load_from` 会把原始文件 **rename 成 `.corrupt` 备份**
+    /// ⇒ 在真实文件恰好损坏的机器上,`cargo test` 会动用户的文件。
+    /// 这条用例把「不许碰」钉住。
+    #[test]
+    fn test_state_uses_a_temp_wrong_book_not_the_users_real_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = test_state(&dir);
+        let path = s.wrong_book.path();
+        assert!(
+            path.starts_with(dir.path()),
+            "错题本必须落在临时目录里,实际:{path:?}(用户的真实数据在别处)"
+        );
+    }
+
+    /// 给定一个**损坏**的错题本文件,加载时必须把它挪成 `.corrupt` 备份 ——
+    /// 而且挪的必须是**给的那个路径**,不是用户的真实文件。
+    #[test]
+    fn corrupt_wrong_book_is_parked_at_the_given_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wb_path = dir.path().join("wrong.json");
+        std::fs::write(&wb_path, b"{ not json").expect("write corrupt");
+
+        let s = AppState::bootstrap_from(AppSettings {
+            data_root: dir.path().to_path_buf(),
+            db_path: dir.path().join("idx.db"),
+            wrong_book_path: Some(wb_path.clone()),
+            auto_rebuild: false,
+            ..Default::default()
+        });
+
+        assert!(
+            !wb_path.exists(),
+            "损坏的原始文件应被挪走(而不是留在原地等下次被覆盖)"
+        );
+        let backup = s
+            .wrong_book
+            .recovered_from_corrupt()
+            .expect("损坏必须被报告");
+        assert!(
+            backup.starts_with(dir.path()),
+            "备份必须落在临时目录里,实际:{backup:?}"
+        );
     }
 
     #[test]
@@ -995,6 +1064,8 @@ mod tests {
             data_root: dir.path().join("banks"),
             db_path: dir.path().join("idx.db"),
             auto_rebuild: true,
+            // 错题本路径不落盘 → 存进去再读出来应当是 None(默认值)
+            wrong_book_path: None,
         };
         save_settings_at(&path, &s).expect("save");
         match load_settings_at(&path) {

@@ -175,11 +175,19 @@ pub fn SettingsPage() -> Element {
                     onclick: {
                         let state = state.clone();
                         move |_| {
+                            // 错题本路径不在表单里 —— 从当前设置带过去,
+                            // 否则点一次「保存」就把它悄悄重置成默认位置了。
+                            let wrong_book_path = state
+                                .settings
+                                .read()
+                                .map(|s| s.wrong_book_path.clone())
+                                .unwrap_or(None);
                             let new_settings = AppSettings {
                                 theme: theme(),
                                 data_root: std::path::PathBuf::from(data_root()),
                                 db_path: std::path::PathBuf::from(db_path()),
                                 auto_rebuild: auto_rebuild(),
+                                wrong_book_path,
                             };
                             match save_settings(&new_settings) {
                                 Ok(_) => {
@@ -298,6 +306,8 @@ mod ssr_tests {
             db_path: dir.path().join("test.db"),
             theme: Theme::Dark,
             auto_rebuild: false,
+            // 错题本也指向临时目录 —— 默认位置在用户的应用数据目录里,不可重定向。
+            wrong_book_path: Some(dir.path().join("wrong.json")),
         };
         let html = render_page(page, AppState::bootstrap_from(settings));
 

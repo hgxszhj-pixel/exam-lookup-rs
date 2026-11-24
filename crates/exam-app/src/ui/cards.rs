@@ -34,7 +34,9 @@ fn search_spec() -> SearchPageSpec {
             "默认列出前 {CARD_BROWSE_LIMIT} 张;输入关键词可搜索全部卡片。"
         )),
         thread_name: "cards-search".to_string(),
-        target: SearchTarget::Cards { limit: CARDS_HIT_LIMIT },
+        target: SearchTarget::Cards {
+            limit: CARDS_HIT_LIMIT,
+        },
     }
 }
 
@@ -76,10 +78,7 @@ mod ssr_tests {
             html.contains("什么是网络安全?"),
             "空查询时也应该列出卡片(浏览模式): {html}"
         );
-        assert!(
-            html.contains("默认列出前"),
-            "浏览模式应给出提示: {html}"
-        );
+        assert!(html.contains("默认列出前"), "浏览模式应给出提示: {html}");
         // 浏览出来的行没有「匹配方式」这回事 —— 那个角标只在**搜索**时显示。
         assert!(
             !html.contains(">Like<"),

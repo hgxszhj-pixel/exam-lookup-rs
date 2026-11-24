@@ -25,7 +25,9 @@ fn search_spec() -> SearchPageSpec {
         browse_limit: None,
         browse_hint: None,
         thread_name: "ask-search".to_string(),
-        target: SearchTarget::Questions { limit: ASK_HIT_LIMIT },
+        target: SearchTarget::Questions {
+            limit: ASK_HIT_LIMIT,
+        },
     }
 }
 

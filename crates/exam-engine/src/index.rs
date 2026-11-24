@@ -133,7 +133,7 @@ impl IndexBuilder {
     pub fn open(db_path: impl Into<PathBuf>) -> Result<Self> {
         let db_path = db_path.into();
         let conn = Connection::open(&db_path)
-            .map_err(|e| EngineError::from_source(format!("open {}",db_path.display()), e))?;
+            .map_err(|e| EngineError::from_source(format!("open {}", db_path.display()), e))?;
         // WAL 模式:并发读 + 单写;desktop GUI 多 Tab 友好
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| EngineError::from_source("PRAGMA journal_mode", e))?;
@@ -1009,7 +1009,7 @@ pub fn open_readonly(db_path: &Path) -> Result<Connection> {
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .map_err(|e| EngineError::from_source(format!("open {}",db_path.display()), e))?;
+    .map_err(|e| EngineError::from_source(format!("open {}", db_path.display()), e))?;
     Ok(conn)
 }
 

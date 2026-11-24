@@ -26,6 +26,8 @@ fn fixture_with(tweak: impl FnOnce(AppSettings) -> AppSettings) -> AppState {
     let settings = tweak(AppSettings {
         data_root: dir.path().to_path_buf(),
         db_path: dir.path().join("test.db"),
+        // 错题本也指向临时目录 —— 默认位置在用户的应用数据目录里,不可重定向。
+        wrong_book_path: Some(dir.path().join("wrong.json")),
         ..Default::default()
     });
     AppState::bootstrap_from(settings)
@@ -48,6 +50,23 @@ pub(crate) fn render_page(page: fn() -> Element, state: AppState) -> String {
     let mut dom = VirtualDom::new_with_props(harness, (state, page));
     dom.rebuild_in_place();
     render(&dom)
+}
+
+/// 造一个**错题本文件损坏**的 AppState(损坏通知那条路径要用)。
+///
+/// 损坏的文件会被挪成 `.corrupt` 备份 —— 挪的是**这个临时目录里**的那份,
+/// 不是用户的真实错题本。
+pub(crate) fn fixture_state_with_corrupt_wrong_book() -> AppState {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wb_path = dir.path().join("wrong.json");
+    std::fs::write(&wb_path, b"{ not json").expect("write corrupt");
+    let settings = AppSettings {
+        data_root: dir.path().to_path_buf(),
+        db_path: dir.path().join("test.db"),
+        wrong_book_path: Some(wb_path),
+        ..Default::default()
+    };
+    AppState::bootstrap_from(settings)
 }
 
 /// 造一个**索引里真有卡片**的 AppState(浏览模式要用)。
@@ -75,6 +94,7 @@ pub(crate) fn fixture_state_with_cards() -> AppState {
     let settings = AppSettings {
         data_root: dir.path().to_path_buf(),
         db_path,
+        wrong_book_path: Some(dir.path().join("wrong.json")),
         ..Default::default()
     };
     AppState::bootstrap_from(settings)
