@@ -89,9 +89,19 @@ U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突
 
 | 工作树 | 未提交内容 | 与 `audit-2026-11-20` 的关系 | 处置 |
 |---|---|---|---|
-| `impl-T21-docs` | 改了 HANDOFF / README / docs/* | 上一轮 `f7a8805 docs: 订正第二轮文档漂移(D-07..D-27,只改文档)` 已覆盖 | **丢弃**(重复且更旧) |
-| `impl-T7-parity` | 改了 `exam-cli/src/main.rs`、`cli_integration.rs`、`dump_banks.py`、`parity_check.py`;新增 `dump_cards.py` | 上一轮 `5bd783a feat(parity): parity 门禁补上卡片语料 / 合并答案 / 顺序维度(T7 + T8 + C-04)` 已覆盖;`scripts/dump_cards.py` **已在分支上** | **丢弃**(重复且更旧) |
-| `impl-T9-recall` | 新增 `crates/exam-engine/tests/` + `scripts/recall_diff.py` | `scripts/recall_diff.py` **已在分支上**;`crates/exam-engine/tests/` 里只有 `tmp_tok_probe.rs` —— **一次性调试探针**,不是测试 | **丢弃**(探针不是产物) |
+| `impl-T21-docs` | 改了 HANDOFF / README / docs/* | **功能**已由 `f7a8805 docs: 订正第二轮文档漂移(D-07..D-27)` 覆盖 | 内容已被更新版本取代 |
+| `impl-T7-parity` | 改了 `exam-cli/src/main.rs`、`cli_integration.rs`、`dump_banks.py`、`parity_check.py`;新增 `dump_cards.py` | **功能**已由 `5bd783a feat(parity): parity 门禁补上卡片语料 / 合并答案 / 顺序维度(T7 + T8 + C-04)` 覆盖;`scripts/dump_cards.py` **已在分支上** | 内容已被更新版本取代 |
+| `impl-T9-recall` | 新增 `crates/exam-engine/tests/` + `scripts/recall_diff.py` | `scripts/recall_diff.py` **已在分支上**(由 `b86cfa9 feat(engine): 检索召回差分基线` 落地);`crates/exam-engine/tests/` 里只有 `tmp_tok_probe.rs` —— **一次性调试探针**,不是测试 | 探针不是产物 |
+
+**逐文件比对结论**:三个工作树的版本与集成分支**逐行都不同** —— 但方向是它们**落后 20+ 个 commit**
+(它们的基线是 `48d15e1`,集成分支已经是 `fe9cf15`)。**没有一个文件是「分支上没有而它有」的**
+(除 `tmp_tok_probe.rs` 与 `.cargo-verify-target/` 这两个一次性产物)——
+也就是说它们**没有**分支缺的东西,只是更旧。
+
+**处置**:**没有删这三个工作树** —— 它们不是本轮建的,删别人(别的会话)的工作树不该由我顺手做。
+它们的三个功能都已在集成分支上(更新的、且过了全套门禁的版本),留给用户自己处置。
+`impl-T9-recall` 里的 `crates/exam-engine/tests/tmp_tok_probe.rs` 是一次性调试探针(文件名就叫 tmp),
+**不该入库**。
 
 **比对方法**:逐文件比对本工作树的工作区版本与 `audit-2026-11-20` 上的同名文件,
 只在**本工作树有、分支上没有**且**有实际内容**时才捞回来。三个工作树都没有这样的内容。
