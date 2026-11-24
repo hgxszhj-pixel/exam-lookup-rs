@@ -68,6 +68,34 @@ pub const MAX_QUERY_BYTES: usize = 4096;
 /// 取 -1000.0:`|bm25|` 在本仓库语料规模(1768 题)下 < 30,留足余量。
 const LIKE_FALLBACK_SCORE: f64 = -1000.0;
 
+/// bank 过滤片段 —— question 路径和 card 路径**共用同一份语义**。
+///
+/// 生成的 SQL 形如 `(? IS NULL OR q.src = ?)`:
+/// - 第一个 `?` 绑 bank 过滤值 —— NULL 表示**不过滤**(查所有 bank);
+/// - 第二个 `?` 绑**同一个**值,用来在 `src` 列上做等值比较。
+///
+/// 片段里正好 **2 个** 占位符,所以绑定时必须绑 **2 个** 值 —— 见 [`bank_filter_params`]。
+///
+/// **为什么要抽出来**:这段 SQL 之前在 5 处各写一遍(question 的 stem 精确 / FTS / LIKE,
+/// card 的 FTS / LIKE)。2026-11-20 那轮给其中 3 处补上 bank 过滤(E-01 / E-02),
+/// 剩下 2 处在更早的轮次才补上 —— **重复片段各写各的,正是它们漂移的成因**。
+/// 抽成一处之后,过滤语义只有一份定义,以后加/改过滤条件不会漏掉某一条路径。
+///
+/// `src_col` 是**带表限定**的列名(`q.src` / `card.src`):JOIN 查询里不限定会歧义,
+/// 单表查询里限定也无害(SQLite 允许用表名限定自己的列)。
+fn bank_filter_clause(src_col: &str) -> String {
+    format!("(? IS NULL OR {src_col} = ?)")
+}
+
+/// 与 [`bank_filter_clause`] 里两个 `?` 一一对应的绑定值。
+///
+/// 单独抽出来,是为了让「片段里有几个占位符」和「绑几个值」在**同一个地方**改 ——
+/// 少绑一个会直接变成 SQLite 报错(参数个数不匹配),但如果没人知道片段里有几个 `?`,
+/// 这种错很难查。
+fn bank_filter_params(bank: Option<&str>) -> (Option<&str>, Option<&str>) {
+    (bank, bank)
+}
+
 /// 搜索查询参数。
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
@@ -140,32 +168,33 @@ fn try_stem_exact(conn: &Connection, q: &SearchQuery) -> Result<Option<SearchHit
         return Ok(None);
     }
     let mut stmt = conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT id, src, question, answer FROM q \
-             WHERE nqstem = ? AND (? IS NULL OR src = ?) LIMIT 1",
-        )
-        .map_err(|e| EngineError::other(format!("prepare stem exact: {e}")))?;
-    let bank = q.bank_filter.as_deref();
+             WHERE nqstem = ? AND {} LIMIT 1",
+            bank_filter_clause("q.src")
+        ))
+        .map_err(|e| EngineError::from_source("prepare stem exact", e))?;
+    let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![stem, bank, bank])
-        .map_err(|e| EngineError::other(format!("query stem exact: {e}")))?;
+        .query(params![stem, bank_null, bank_eq])
+        .map_err(|e| EngineError::from_source("query stem exact", e))?;
     if let Some(row) = rows
         .next()
-        .map_err(|e| EngineError::other(format!("next row: {e}")))?
+        .map_err(|e| EngineError::from_source("next row", e))?
     {
         Ok(Some(SearchHit {
             id: row
                 .get(0)
-                .map_err(|e| EngineError::other(format!("col 0: {e}")))?,
+                .map_err(|e| EngineError::from_source("col 0", e))?,
             src: row
                 .get(1)
-                .map_err(|e| EngineError::other(format!("col 1: {e}")))?,
+                .map_err(|e| EngineError::from_source("col 1", e))?,
             question: row
                 .get(2)
-                .map_err(|e| EngineError::other(format!("col 2: {e}")))?,
+                .map_err(|e| EngineError::from_source("col 2", e))?,
             answer: row
                 .get(3)
-                .map_err(|e| EngineError::other(format!("col 3: {e}")))?,
+                .map_err(|e| EngineError::from_source("col 3", e))?,
             score: 1.0,
             match_kind: MatchKind::Like,
         }))
@@ -184,24 +213,25 @@ fn try_fts(conn: &Connection, q: &SearchQuery) -> Result<Vec<SearchHit>> {
     // 而 `id` 在跨 bank 时会重复 —— 用 `id` join 就会一对多扇出,
     // 同一条命中重复返回,`LIMIT 16` 实际只给 8 个不同问题(P1-1)。
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT q.id, q.src, q.question, q.answer, bm25(q_fts) \
              FROM q_fts JOIN q ON q.rowid = q_fts.rowid \
-             WHERE q_fts MATCH ? AND (? IS NULL OR q.src = ?) \
+             WHERE q_fts MATCH ? AND {} \
              ORDER BY bm25(q_fts) LIMIT ?",
-        )
-        .map_err(|e| EngineError::other(format!("prepare fts: {e}")))?;
-    let bank = q.bank_filter.as_deref();
+            bank_filter_clause("q.src")
+        ))
+        .map_err(|e| EngineError::from_source("prepare fts", e))?;
     let mapper = map_hit(MatchKind::Fts);
+    let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![fts_term, bank, bank, q.limit as i64])
-        .map_err(|e| EngineError::other(format!("query fts: {e}")))?;
+        .query(params![fts_term, bank_null, bank_eq, q.limit as i64])
+        .map_err(|e| EngineError::from_source("query fts", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows
         .next()
-        .map_err(|e| EngineError::other(format!("row: {e}")))?
+        .map_err(|e| EngineError::from_source("row", e))?
     {
-        out.push(mapper(row).map_err(|e| EngineError::other(format!("map: {e}")))?);
+        out.push(mapper(row).map_err(|e| EngineError::from_source("map", e))?);
     }
     Ok(out)
 }
@@ -215,21 +245,22 @@ fn try_like(conn: &Connection, q: &SearchQuery) -> Result<Vec<SearchHit>> {
     let mut stmt = conn
         .prepare(&format!(
             "SELECT id, src, question, answer, {LIKE_FALLBACK_SCORE} FROM q \
-             WHERE nq LIKE ? ESCAPE '\\' AND (? IS NULL OR src = ?) \
-             ORDER BY length(nq) LIMIT ?"
+             WHERE nq LIKE ? ESCAPE '\\' AND {} \
+             ORDER BY length(nq) LIMIT ?",
+            bank_filter_clause("q.src")
         ))
-        .map_err(|e| EngineError::other(format!("prepare like: {e}")))?;
-    let bank = q.bank_filter.as_deref();
+        .map_err(|e| EngineError::from_source("prepare like", e))?;
     let mapper = map_hit(MatchKind::Like);
+    let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![like_pat, bank, bank, q.limit as i64])
-        .map_err(|e| EngineError::other(format!("query like: {e}")))?;
+        .query(params![like_pat, bank_null, bank_eq, q.limit as i64])
+        .map_err(|e| EngineError::from_source("query like", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows
         .next()
-        .map_err(|e| EngineError::other(format!("row: {e}")))?
+        .map_err(|e| EngineError::from_source("row", e))?
     {
-        out.push(mapper(row).map_err(|e| EngineError::other(format!("map: {e}")))?);
+        out.push(mapper(row).map_err(|e| EngineError::from_source("map", e))?);
     }
     Ok(out)
 }
@@ -268,24 +299,25 @@ fn try_fts_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
     }
     // 同 `try_fts`:`card_fts.rowid == card.rowid` 是 1:1 映射,用 rowid join 不会扇出。
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT card.id, card.src, card.title, card.body, card.source_note, bm25(card_fts) \
              FROM card_fts JOIN card ON card.rowid = card_fts.rowid \
-             WHERE card_fts MATCH ? AND (? IS NULL OR card.src = ?) \
+             WHERE card_fts MATCH ? AND {} \
              ORDER BY bm25(card_fts) LIMIT ?",
-        )
-        .map_err(|e| EngineError::other(format!("prepare fts card: {e}")))?;
+            bank_filter_clause("card.src")
+        ))
+        .map_err(|e| EngineError::from_source("prepare fts card", e))?;
     let mapper = map_card_hit(MatchKind::Fts);
-    let bank = q.bank_filter.as_deref();
+    let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![fts_term, bank, bank, q.limit as i64])
-        .map_err(|e| EngineError::other(format!("query fts card: {e}")))?;
+        .query(params![fts_term, bank_null, bank_eq, q.limit as i64])
+        .map_err(|e| EngineError::from_source("query fts card", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows
         .next()
-        .map_err(|e| EngineError::other(format!("row: {e}")))?
+        .map_err(|e| EngineError::from_source("row", e))?
     {
-        out.push(mapper(row).map_err(|e| EngineError::other(format!("map: {e}")))?);
+        out.push(mapper(row).map_err(|e| EngineError::from_source("map", e))?);
     }
     Ok(out)
 }
@@ -300,21 +332,22 @@ fn try_like_card(conn: &Connection, q: &SearchQuery) -> Result<Vec<CardHit>> {
         .prepare(&format!(
             "SELECT id, src, title, body, source_note, {LIKE_FALLBACK_SCORE} FROM card \
              WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') \
-               AND (? IS NULL OR src = ?) \
-             ORDER BY length(title) LIMIT ?"
+               AND {} \
+             ORDER BY length(title) LIMIT ?",
+            bank_filter_clause("card.src")
         ))
-        .map_err(|e| EngineError::other(format!("prepare like card: {e}")))?;
+        .map_err(|e| EngineError::from_source("prepare like card", e))?;
     let mapper = map_card_hit(MatchKind::Like);
-    let bank = q.bank_filter.as_deref();
+    let (bank_null, bank_eq) = bank_filter_params(q.bank_filter.as_deref());
     let mut rows = stmt
-        .query(params![like_pat, like_pat, bank, bank, q.limit as i64])
-        .map_err(|e| EngineError::other(format!("query like card: {e}")))?;
+        .query(params![like_pat, like_pat, bank_null, bank_eq, q.limit as i64])
+        .map_err(|e| EngineError::from_source("query like card", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows
         .next()
-        .map_err(|e| EngineError::other(format!("row: {e}")))?
+        .map_err(|e| EngineError::from_source("row", e))?
     {
-        out.push(mapper(row).map_err(|e| EngineError::other(format!("map: {e}")))?);
+        out.push(mapper(row).map_err(|e| EngineError::from_source("map", e))?);
     }
     Ok(out)
 }
@@ -809,6 +842,121 @@ mod tests {
             "命中必须全来自 甲-问答,实际:{:?}",
             hits.iter().map(|h| h.src.as_str()).collect::<Vec<_>>()
         );
+    }
+
+    // ================ U4 / R-051:bank 过滤片段收口 ================
+
+    /// U4 / R-051:过滤片段里的占位符个数必须和绑定的参数个数**一致**。
+    ///
+    /// 这条测试钉住 [`bank_filter_clause`] 与 [`bank_filter_params`] 的契约:
+    /// 少绑一个 → SQLite 直接报错(参数个数不匹配);多绑一个 → 同样报错。
+    /// 两个函数在同一个文件里,但**没人**能从调用点一眼看出该绑几个 ——
+    /// 所以在这里把「2 个占位符 ↔ 2 个参数」写死。
+    #[test]
+    fn bank_filter_clause_and_params_stay_in_sync() {
+        let clause = bank_filter_clause("q.src");
+        assert_eq!(
+            clause.matches('?').count(),
+            2,
+            "过滤片段里必须正好 2 个占位符,实际: {clause}"
+        );
+        assert_eq!(
+            bank_filter_params(Some("a")),
+            (Some("a"), Some("a")),
+            "两个占位符必须绑**同一个** bank 值"
+        );
+        assert_eq!(
+            bank_filter_params(None),
+            (None, None),
+            "None = 不过滤(两个占位符都绑 NULL)"
+        );
+    }
+
+    /// 两个 bank,题干**共享**同一个子串 —— LIKE 兜底必须只返回过滤的那个 bank。
+    ///
+    /// 共享子串是刻意的:题干不同的话,「过滤生效」和「过滤没生效但恰好只匹配到一条」
+    /// 观察起来一样,测试就咬不住契约。
+    fn shared_substring_fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::create_dir_all(dir.path().join("crawl")).unwrap();
+        for (bank, qid) in [("a.json", "a-1"), ("b.json", "b-1")] {
+            std::fs::write(
+                banks.join(bank),
+                format!(
+                    r#"{{
+                        "meta": {{"title": "T"}},
+                        "questions": [
+                            {{"id":"{qid}","number":1,"type":"single","question":"共同片段工程验收流程","answerKeys":["A"]}}
+                        ]
+                    }}"#
+                ),
+            )
+            .unwrap();
+        }
+        build_fixture(dir.path())
+    }
+
+    /// U4 / R-051:question 侧的 LIKE 兜底路径也必须尊重 bank 过滤。
+    ///
+    /// 5 处过滤 SQL 之前各写一遍,这条路径的过滤是**独立**补上去的 ——
+    /// 抽成共享片段之后,这条测试钉住「LIKE 兜底也过滤」。
+    #[test]
+    fn like_fallback_respects_bank_filter() {
+        let conn = shared_substring_fixture();
+        // 直接调 try_like:走 search() 的话 stem 精确命中会先返回,钉不住兜底路径
+        let hits = try_like(
+            &conn,
+            &SearchQuery::new("共同片段").with_bank("a").with_limit(10),
+        )
+        .unwrap();
+        assert_eq!(
+            hits.len(),
+            1,
+            "过滤到 bank 'a' 应只剩 1 条,实际: {hits:?}"
+        );
+        assert_eq!(hits[0].src, "a");
+    }
+
+    /// 两个 crawl 来源,卡片**共享**同一个子串 —— 卡片 LIKE 兜底必须过滤。
+    fn shared_substring_card_fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let crawl = dir.path().join("crawl");
+        std::fs::create_dir_all(&crawl).unwrap();
+        // banks/ 也要建:rebuild 走全部已注册 source(见 `build_fixture`)。
+        std::fs::create_dir_all(dir.path().join("banks")).unwrap();
+        for name in ["甲-问答.json", "乙-问答.json"] {
+            std::fs::write(
+                crawl.join(name),
+                r#"{
+                    "questions": [
+                        {"num": 1, "q": "共同片段的卡片内容", "a": "共同片段的答案"}
+                    ]
+                }"#,
+            )
+            .unwrap();
+        }
+        build_fixture(dir.path())
+    }
+
+    /// U4 / R-051:card 侧的 LIKE 兜底路径也必须尊重 bank 过滤。
+    #[test]
+    fn like_fallback_card_respects_bank_filter() {
+        let conn = shared_substring_card_fixture();
+        let hits = try_like_card(
+            &conn,
+            &SearchQuery::new("共同片段")
+                .with_bank("甲-问答")
+                .with_limit(10),
+        )
+        .unwrap();
+        assert_eq!(
+            hits.len(),
+            1,
+            "过滤到 甲-问答 应只剩 1 条,实际: {hits:?}"
+        );
+        assert_eq!(hits[0].src, "甲-问答");
     }
 
     #[test]

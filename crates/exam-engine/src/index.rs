@@ -133,16 +133,16 @@ impl IndexBuilder {
     pub fn open(db_path: impl Into<PathBuf>) -> Result<Self> {
         let db_path = db_path.into();
         let conn = Connection::open(&db_path)
-            .map_err(|e| EngineError::other(format!("open {}: {e}", db_path.display())))?;
+            .map_err(|e| EngineError::from_source(format!("open {}",db_path.display()), e))?;
         // WAL 模式:并发读 + 单写;desktop GUI 多 Tab 友好
         conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| EngineError::other(format!("PRAGMA journal_mode: {e}")))?;
+            .map_err(|e| EngineError::from_source("PRAGMA journal_mode", e))?;
         Ok(Self { conn, db_path })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()
-            .map_err(|e| EngineError::other(format!("open_in_memory: {e}")))?;
+            .map_err(|e| EngineError::from_source("open_in_memory", e))?;
         Ok(Self {
             conn,
             db_path: PathBuf::from(":memory:"),
@@ -161,7 +161,7 @@ impl IndexBuilder {
         // 1. meta 表先建
         self.conn
             .execute_batch(CREATE_META)
-            .map_err(|e| EngineError::other(format!("create meta: {e}")))?;
+            .map_err(|e| EngineError::from_source("create meta", e))?;
 
         // 2. 旧 schema → 当前 schema
         if self.needs_migration()? {
@@ -172,29 +172,29 @@ impl IndexBuilder {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| EngineError::other(format!("begin tx: {e}")))?;
+            .map_err(|e| EngineError::from_source("begin tx", e))?;
         tx.execute(CREATE_Q, [])
-            .map_err(|e| EngineError::other(format!("create q: {e}")))?;
+            .map_err(|e| EngineError::from_source("create q", e))?;
         tx.execute(CREATE_IDX_NQ, [])
-            .map_err(|e| EngineError::other(format!("idx_nq: {e}")))?;
+            .map_err(|e| EngineError::from_source("idx_nq", e))?;
         tx.execute(CREATE_IDX_NQSTEM, [])
-            .map_err(|e| EngineError::other(format!("idx_nqstem: {e}")))?;
+            .map_err(|e| EngineError::from_source("idx_nqstem", e))?;
         tx.execute(CREATE_IDX_SRC, [])
-            .map_err(|e| EngineError::other(format!("idx_src: {e}")))?;
+            .map_err(|e| EngineError::from_source("idx_src", e))?;
         tx.execute(CREATE_Q_FTS, [])
-            .map_err(|e| EngineError::other(format!("create q_fts: {e}")))?;
+            .map_err(|e| EngineError::from_source("create q_fts", e))?;
         tx.execute(CREATE_CARD, [])
-            .map_err(|e| EngineError::other(format!("create card: {e}")))?;
+            .map_err(|e| EngineError::from_source("create card", e))?;
         tx.execute(CREATE_CARD_FTS, [])
-            .map_err(|e| EngineError::other(format!("create card_fts: {e}")))?;
+            .map_err(|e| EngineError::from_source("create card_fts", e))?;
         upsert_meta(&tx, "schema_version", &SCHEMA_VERSION.to_string())?;
         tx.commit()
-            .map_err(|e| EngineError::other(format!("commit init: {e}")))?;
+            .map_err(|e| EngineError::from_source("commit init", e))?;
 
         // 4. SQLite 原生版本标记
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(|e| EngineError::other(format!("set user_version: {e}")))?;
+            .map_err(|e| EngineError::from_source("set user_version", e))?;
         Ok(())
     }
 
@@ -242,16 +242,16 @@ impl IndexBuilder {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| EngineError::other(format!("begin migrate tx: {e}")))?;
+            .map_err(|e| EngineError::from_source("begin migrate tx", e))?;
         migrate_q_table(&tx)?;
         migrate_card_table(&tx)?;
         add_missing_q_options_column(&tx)?;
         rebuild_fts_tables(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(|e| EngineError::other(format!("set user_version: {e}")))?;
+            .map_err(|e| EngineError::from_source("set user_version", e))?;
         upsert_meta(&tx, "schema_version", &SCHEMA_VERSION.to_string())?;
         tx.commit()
-            .map_err(|e| EngineError::other(format!("commit migrate: {e}")))?;
+            .map_err(|e| EngineError::from_source("commit migrate", e))?;
         tracing::info!(to = SCHEMA_VERSION, "schema 迁移完成");
         Ok(())
     }
@@ -261,10 +261,10 @@ impl IndexBuilder {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| EngineError::other(format!("begin tx: {e}")))?;
+            .map_err(|e| EngineError::from_source("begin tx", e))?;
         truncate_in_tx(&tx)?;
         tx.commit()
-            .map_err(|e| EngineError::other(format!("commit truncate: {e}")))?;
+            .map_err(|e| EngineError::from_source("commit truncate", e))?;
         Ok(())
     }
 
@@ -312,10 +312,10 @@ impl IndexBuilder {
         let tx = self
             .conn
             .unchecked_transaction()
-            .map_err(|e| EngineError::other(format!("begin populate tx: {e}")))?;
+            .map_err(|e| EngineError::from_source("begin populate tx", e))?;
         let stats = populate_in_tx(&tx, data_root)?;
         tx.commit()
-            .map_err(|e| EngineError::other(format!("commit populate: {e}")))?;
+            .map_err(|e| EngineError::from_source("commit populate", e))?;
         Ok(stats)
     }
 
@@ -333,12 +333,12 @@ impl IndexBuilder {
         let q_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
-            .map_err(|e| EngineError::other(format!("count q: {e}")))?;
+            .map_err(|e| EngineError::from_source("count q", e))?;
         s.questions = q_count as usize;
         let card_count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM card", [], |r| r.get(0))
-            .map_err(|e| EngineError::other(format!("count card: {e}")))?;
+            .map_err(|e| EngineError::from_source("count card", e))?;
         s.cards = card_count as usize;
         s.banks = count_index_sources(&self.conn)?;
         Ok(s)
@@ -372,7 +372,7 @@ fn count_index_sources(conn: &Connection) -> Result<usize> {
             [],
             |r| r.get(0),
         )
-        .map_err(|e| EngineError::other(format!("count index sources: {e}")))?;
+        .map_err(|e| EngineError::from_source("count index sources", e))?;
     Ok(n as usize)
 }
 
@@ -648,7 +648,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
             params![name],
             |r| r.get(0),
         )
-        .map_err(|e| EngineError::other(format!("table_exists({name}): {e}")))?;
+        .map_err(|e| EngineError::from_source(format!("table_exists({name})"), e))?;
     Ok(n > 0)
 }
 
@@ -656,13 +656,13 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
 fn primary_key_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn
         .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
-        .map_err(|e| EngineError::other(format!("prepare table_info({table}): {e}")))?;
+        .map_err(|e| EngineError::from_source(format!("prepare table_info({table})"), e))?;
     let rows = stmt
         .query_map(params![table], |r| r.get::<_, String>(0))
-        .map_err(|e| EngineError::other(format!("query table_info({table}): {e}")))?;
+        .map_err(|e| EngineError::from_source(format!("query table_info({table})"), e))?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r.map_err(|e| EngineError::other(format!("row table_info: {e}")))?);
+        out.push(r.map_err(|e| EngineError::from_source("row table_info", e))?);
     }
     Ok(out)
 }
@@ -681,7 +681,7 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
             params![table, column],
             |r| r.get(0),
         )
-        .map_err(|e| EngineError::other(format!("has_column({table},{column}): {e}")))?;
+        .map_err(|e| EngineError::from_source(format!("has_column({table},{column})"), e))?;
     Ok(n > 0)
 }
 
@@ -714,7 +714,7 @@ fn add_missing_q_options_column(tx: &Transaction<'_>) -> Result<()> {
         return Ok(());
     }
     tx.execute("ALTER TABLE q ADD COLUMN options TEXT", [])
-        .map_err(|e| EngineError::other(format!("add q.options column: {e}")))?;
+        .map_err(|e| EngineError::from_source("add q.options column", e))?;
     tracing::info!("q 表补上 options 列(选项文本;存量行为 NULL,重建索引后才有)");
     Ok(())
 }
@@ -734,9 +734,9 @@ fn migrate_q_table(tx: &Transaction<'_>) -> Result<()> {
         }
     };
     tx.execute_batch("DROP TABLE IF EXISTS q_migrate")
-        .map_err(|e| EngineError::other(format!("drop q_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop q_migrate", e))?;
     tx.execute_batch(CREATE_Q_MIGRATE)
-        .map_err(|e| EngineError::other(format!("create q_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("create q_migrate", e))?;
     for r in rows {
         // nq / nqstem 用当前语义重算(question 是原题干,重算结果与 insert_load_result 一致)
         let nq = norm(&r.question);
@@ -758,12 +758,12 @@ fn migrate_q_table(tx: &Transaction<'_>) -> Result<()> {
                 r.chapter,
             ],
         )
-        .map_err(|e| EngineError::other(format!("insert q_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("insert q_migrate", e))?;
     }
     tx.execute_batch("DROP TABLE q")
-        .map_err(|e| EngineError::other(format!("drop old q: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop old q", e))?;
     tx.execute_batch("ALTER TABLE q_migrate RENAME TO q")
-        .map_err(|e| EngineError::other(format!("rename q_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("rename q_migrate", e))?;
     Ok(())
 }
 
@@ -797,7 +797,7 @@ fn migrate_card_table(tx: &Transaction<'_>) -> Result<()> {
         }
     };
     tx.execute_batch("DROP TABLE IF EXISTS card_migrate")
-        .map_err(|e| EngineError::other(format!("drop card_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop card_migrate", e))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS card_migrate (
             id       TEXT NOT NULL,
@@ -809,18 +809,18 @@ fn migrate_card_table(tx: &Transaction<'_>) -> Result<()> {
             PRIMARY KEY (src, id)
         )",
     )
-    .map_err(|e| EngineError::other(format!("create card_migrate: {e}")))?;
+    .map_err(|e| EngineError::from_source("create card_migrate", e))?;
     for r in rows {
         tx.execute(
             "INSERT OR REPLACE INTO card_migrate(id, title, body, src, tags) VALUES (?, ?, ?, ?, ?)",
             params![r.id, r.title, r.body, r.src, r.tags],
         )
-        .map_err(|e| EngineError::other(format!("insert card_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("insert card_migrate", e))?;
     }
     tx.execute_batch("DROP TABLE card")
-        .map_err(|e| EngineError::other(format!("drop old card: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop old card", e))?;
     tx.execute_batch("ALTER TABLE card_migrate RENAME TO card")
-        .map_err(|e| EngineError::other(format!("rename card_migrate: {e}")))?;
+        .map_err(|e| EngineError::from_source("rename card_migrate", e))?;
     Ok(())
 }
 
@@ -833,16 +833,16 @@ fn rebuild_fts_tables(tx: &Transaction<'_>) -> Result<()> {
     // 内容表不存在时只删不建 —— `init_schema` 后面会用 IF NOT EXISTS 建出空表,
     // 避免「表不存在」直接报错(存量库不一定同时有 q 和 card)。
     tx.execute_batch("DROP TABLE IF EXISTS q_fts")
-        .map_err(|e| EngineError::other(format!("drop q_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop q_fts", e))?;
     if table_exists(tx, "q")? {
         tx.execute_batch(CREATE_Q_FTS)
-            .map_err(|e| EngineError::other(format!("create q_fts: {e}")))?;
+            .map_err(|e| EngineError::from_source("create q_fts", e))?;
     }
     {
         if table_exists(tx, "q")? {
             let mut stmt = tx
                 .prepare("SELECT rowid, question, analysis FROM q")
-                .map_err(|e| EngineError::other(format!("prepare q for fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("prepare q for fts", e))?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -851,29 +851,29 @@ fn rebuild_fts_tables(tx: &Transaction<'_>) -> Result<()> {
                         r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     ))
                 })
-                .map_err(|e| EngineError::other(format!("query q for fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("query q for fts", e))?;
             for row in rows {
                 let (rowid, question, analysis) =
-                    row.map_err(|e| EngineError::other(format!("row q for fts: {e}")))?;
+                    row.map_err(|e| EngineError::from_source("row q for fts", e))?;
                 tx.execute(
                     "INSERT OR REPLACE INTO q_fts(rowid, question, analysis) VALUES (?, ?, ?)",
                     params![rowid, cjk_expand(&question), cjk_expand(&analysis)],
                 )
-                .map_err(|e| EngineError::other(format!("insert q_fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("insert q_fts", e))?;
             }
         }
     }
     tx.execute_batch("DROP TABLE IF EXISTS card_fts")
-        .map_err(|e| EngineError::other(format!("drop card_fts: {e}")))?;
+        .map_err(|e| EngineError::from_source("drop card_fts", e))?;
     if table_exists(tx, "card")? {
         tx.execute_batch(CREATE_CARD_FTS)
-            .map_err(|e| EngineError::other(format!("create card_fts: {e}")))?;
+            .map_err(|e| EngineError::from_source("create card_fts", e))?;
     }
     {
         if table_exists(tx, "card")? {
             let mut stmt = tx
                 .prepare("SELECT rowid, title, body FROM card")
-                .map_err(|e| EngineError::other(format!("prepare card for fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("prepare card for fts", e))?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -882,15 +882,15 @@ fn rebuild_fts_tables(tx: &Transaction<'_>) -> Result<()> {
                         r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     ))
                 })
-                .map_err(|e| EngineError::other(format!("query card for fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("query card for fts", e))?;
             for row in rows {
                 let (rowid, title, body) =
-                    row.map_err(|e| EngineError::other(format!("row card for fts: {e}")))?;
+                    row.map_err(|e| EngineError::from_source("row card for fts", e))?;
                 tx.execute(
                     "INSERT OR REPLACE INTO card_fts(rowid, title, body) VALUES (?, ?, ?)",
                     params![rowid, cjk_expand(&title), cjk_expand(&body)],
                 )
-                .map_err(|e| EngineError::other(format!("insert card_fts: {e}")))?;
+                .map_err(|e| EngineError::from_source("insert card_fts", e))?;
             }
         }
     }
@@ -902,7 +902,7 @@ fn read_legacy_q_rows(tx: &Transaction<'_>) -> Result<Vec<LegacyQRow>> {
         .prepare(
             "SELECT id, num, type, question, answer, answerText, analysis, src, chapter FROM q",
         )
-        .map_err(|e| EngineError::other(format!("prepare legacy q: {e}")))?;
+        .map_err(|e| EngineError::from_source("prepare legacy q", e))?;
     let rows = stmt
         .query_map([], |r| {
             Ok(LegacyQRow {
@@ -917,10 +917,10 @@ fn read_legacy_q_rows(tx: &Transaction<'_>) -> Result<Vec<LegacyQRow>> {
                 chapter: r.get(8)?,
             })
         })
-        .map_err(|e| EngineError::other(format!("query legacy q: {e}")))?;
+        .map_err(|e| EngineError::from_source("query legacy q", e))?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r.map_err(|e| EngineError::other(format!("row legacy q: {e}")))?);
+        out.push(r.map_err(|e| EngineError::from_source("row legacy q", e))?);
     }
     Ok(out)
 }
@@ -928,7 +928,7 @@ fn read_legacy_q_rows(tx: &Transaction<'_>) -> Result<Vec<LegacyQRow>> {
 fn read_legacy_card_rows(tx: &Transaction<'_>) -> Result<Vec<LegacyCardRow>> {
     let mut stmt = tx
         .prepare("SELECT id, title, body, src, tags FROM card")
-        .map_err(|e| EngineError::other(format!("prepare legacy card: {e}")))?;
+        .map_err(|e| EngineError::from_source("prepare legacy card", e))?;
     let rows = stmt
         .query_map([], |r| {
             Ok(LegacyCardRow {
@@ -939,10 +939,10 @@ fn read_legacy_card_rows(tx: &Transaction<'_>) -> Result<Vec<LegacyCardRow>> {
                 tags: r.get(4)?,
             })
         })
-        .map_err(|e| EngineError::other(format!("query legacy card: {e}")))?;
+        .map_err(|e| EngineError::from_source("query legacy card", e))?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r.map_err(|e| EngineError::other(format!("row legacy card: {e}")))?);
+        out.push(r.map_err(|e| EngineError::from_source("row legacy card", e))?);
     }
     Ok(out)
 }
@@ -952,7 +952,7 @@ fn upsert_meta(conn: &Connection, k: &str, v: &str) -> Result<()> {
         "INSERT INTO meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
         params![k, v],
     )
-    .map_err(|e| EngineError::other(format!("upsert meta: {e}")))?;
+    .map_err(|e| EngineError::from_source("upsert meta", e))?;
     Ok(())
 }
 
@@ -1009,7 +1009,7 @@ pub fn open_readonly(db_path: &Path) -> Result<Connection> {
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
-    .map_err(|e| EngineError::other(format!("open {}: {e}", db_path.display())))?;
+    .map_err(|e| EngineError::from_source(format!("open {}",db_path.display()), e))?;
     Ok(conn)
 }
 
@@ -2227,6 +2227,41 @@ mod tests {
             b.stats().unwrap().questions,
             1,
             "DB 里应有健康 source 的 1 题"
+        );
+    }
+
+    /// U4 / R-051:打开索引失败时,原始 `rusqlite::Error` 必须**保得住类型**。
+    ///
+    /// 缺陷(修复前):`IndexBuilder::open` 用
+    /// `EngineError::other(format!("open {}: {e}", db_path.display()))`
+    /// 把 SQLite 错误**拍平成字符串** —— 类型信息在 `format!` 那一步就没了:
+    /// - `Error::source()` 返回 `None`
+    /// - `downcast_ref::<rusqlite::Error>()` 永远返回 `None`
+    ///
+    /// 后果:调用方**无法按类型分支** —— 分不清「路径非法」「库被锁」「磁盘满」,
+    /// 只能去字符串里猜。`EngineError::from_source` 保留原始错误作为 `source`,
+    /// 这条测试就是钉住这个契约的。
+    #[test]
+    fn index_open_failure_preserves_rusqlite_error_type() {
+        use std::error::Error as _;
+
+        // 父路径是**普通文件** → SQLite 必然开不了库(SQLITE_CANTOPEN)
+        let dir = small_tempdir();
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+
+        let err = match IndexBuilder::open(blocker.join("questions.db")) {
+            Ok(_) => panic!("对着普通文件开库必须失败 —— 否则这条测试没咬住契约"),
+            Err(e) => e,
+        };
+
+        let src = err
+            .source()
+            .expect("引擎错误必须把原始类型化错误保留为 `source`(拍平成字符串就找不回了)");
+
+        assert!(
+            src.downcast_ref::<rusqlite::Error>().is_some(),
+            "source 必须能 downcast 回 `rusqlite::Error`,实际拿到的是: {src:?}"
         );
     }
 }

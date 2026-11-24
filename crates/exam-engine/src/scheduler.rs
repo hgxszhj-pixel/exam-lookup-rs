@@ -141,6 +141,13 @@ impl Scheduler {
     ///   而且错误对调用方完全不可见。
     fn schedule_sources(&self, now: i64) -> Result<Vec<SourcePlan>, EngineError> {
         // 一次加锁读完所有 source:既省掉反复 lock/unlock,也让「锁被 poison」只判一次。
+        //
+        // ⚠ 这里**故意**留 `EngineError::other`,不用 `from_source`:
+        // 原始错误是 `PoisonError<MutexGuard<'_, CacheStore>>`,而 `MutexGuard` 是
+        // `!Send`(POSIX 语义要求 unlock 必须在持锁线程),于是它**装不进**
+        // `WithSource` 的 `Box<dyn Error + Send + Sync>`。
+        // 类型信息在 poison 这条路上是**天然**不可恢复的,不是我们把它拍平的 ——
+        // 所以保留 `PoisonError` 的 Display 文本,不假装保住了类型。
         let guard = self
             .cache
             .lock()
