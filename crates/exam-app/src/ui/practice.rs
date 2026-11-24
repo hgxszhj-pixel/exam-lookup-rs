@@ -887,32 +887,18 @@ mod batch_tests {
 mod ssr_tests {
     //! 用 dioxus-ssr 渲染 PracticePage → 关键结构断言。
     use super::*;
-    use crate::state::AppSettings;
-    use dioxus_ssr::render;
+    use crate::ui::test_support::{fixture_state, render_page};
 
-    fn render_with_state(state: AppState) -> String {
-        fn harness(state: AppState) -> Element {
-            use_context_provider(|| state);
-            rsx! { PracticePage {} }
-        }
-        let mut dom = VirtualDom::new_with_props(harness, state);
-        dom.rebuild_in_place();
-        render(&dom)
-    }
-
-    fn fixture_state() -> AppState {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let settings = AppSettings {
-            data_root: dir.path().to_path_buf(),
-            db_path: dir.path().join("test.db"),
-            ..Default::default()
-        };
-        AppState::bootstrap_from(settings)
+    /// Practice 页入口 —— 必须是**无捕获**的 `fn() -> Element` 才能配合
+    /// `VirtualDom::new_with_props`(Dioxus 0.7 严格约束:只接无 capture 的
+    /// fn pointer)。夹具与渲染机制住在 `ui::test_support`,只此一份(R-051)。
+    fn page() -> Element {
+        rsx! { PracticePage {} }
     }
 
     #[test]
     fn practice_page_has_load_and_next_buttons() {
-        let html = render_with_state(fixture_state());
+        let html = render_page(page, fixture_state());
         assert!(html.contains("加载题目"), "「加载题目」按钮必须存在");
         assert!(html.contains("下一组"), "「下一组」按钮必须存在(L6:能翻页)");
         assert!(html.contains("未加载"), "空态提示必须存在");

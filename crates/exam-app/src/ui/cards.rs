@@ -3,138 +3,34 @@
 //! 数据源:`data_root/crawl/*问答.json` → IndexBuilder → SQLite `card` + `card_fts`。
 //! 搜索:`state.search_cards(query, limit)` → `Vec<CardHit>`。
 //!
-//! **搜索跑在后台线程,而且带防抖**(M4)—— 与 `ui/ask.rs` 同一套
-//! [`SearchExecutor`]。旧实现在 `oninput` 里同步查,每敲一键卡一次窗口。
+//! **这一页现在只是 [`SearchPage`](crate::ui::common::SearchPage) 的薄包装**
+//! (R-051 / U2):与 Ask 页共享输入框、防抖、后台搜索、代际号、空态文案与
+//! 命中卡片外壳,这里只说明「查什么」和「命中长什么样」。
+//!
+//! 搜索跑在后台线程,而且带防抖(M4)—— 与 Ask 页同一套
+//! [`SearchExecutor`](crate::ui::common::SearchExecutor)。
 
-use crate::state::AppState;
-use crate::ui::common::{DbStatusBanner, SearchExecutor};
+use crate::ui::common::{SearchPage, SearchPageSpec, SearchTarget};
 use dioxus::prelude::*;
+
+/// 一次查询返回的问答材料命中条数上限。
+const CARDS_HIT_LIMIT: usize = 32;
+
+/// Cards 页的搜索页规格 —— 与 Ask 页的全部差异都在这里。
+fn search_spec() -> SearchPageSpec {
+    SearchPageSpec {
+        placeholder: "搜索问答材料(crawl/*问答.json,按 / 聚焦)".to_string(),
+        heading: Some("背题卡片".to_string()),
+        empty_hint: Some("在搜索框输入关键词,匹配 card.title + card.body。".to_string()),
+        thread_name: "cards-search".to_string(),
+        target: SearchTarget::Cards { limit: CARDS_HIT_LIMIT },
+    }
+}
 
 #[component]
 pub fn CardsPage() -> Element {
-    let state = use_context::<AppState>();
-    let mut query = use_signal(String::new);
-    let mut hits: Signal<Vec<exam_engine::CardHit>> = use_signal(Vec::new);
-    let mut error = use_signal(|| Option::<String>::None);
-    // 搜索中(请求已发出,结果还没回来)。
-    let mut searching = use_signal(|| false);
-    // 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
-    let mut gen = use_signal(|| 0u64);
-    // 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
-    let executor = use_hook(|| {
-        let st = state.clone();
-        SearchExecutor::spawn("cards-search", move |q| st.search_cards(q, 32))
-            .map_err(|e| e.to_string())
-    });
-
     rsx! {
-        main {
-            id: "main",
-            style: "max-width:880px; margin:0 auto; padding:24px 16px;",
-            DbStatusBanner { status: state.db_status_snapshot() }
-            h1 { "背题卡片" }
-            div {
-                style: "display:flex; align-items:center; gap:8px; margin-bottom:16px;",
-                input {
-                    r#type: "search",
-                    id: "search-input",
-                    placeholder: "搜索问答材料(crawl/*问答.json,按 / 聚焦)",
-                    autofocus: true,
-                    value: "{query}",
-                    oninput: {
-                        let executor = executor.clone();
-                        move |e: Event<FormData>| {
-                            let v = e.value().to_string();
-                            query.set(v.clone());
-                            // 代际号 +1:本次输入作废了之前所有还没回来的结果。
-                            let g = gen() + 1;
-                            gen.set(g);
-                            let q = v.trim().to_string();
-                            if q.is_empty() {
-                                hits.set(Vec::new());
-                                error.set(None);
-                                searching.set(false);
-                                return;
-                            }
-                            match &executor {
-                                Ok(ex) => {
-                                    let rx = ex.submit(q);
-                                    searching.set(true);
-                                    // 结果回到 **UI 线程** 再写 signal —— signal 只能在 UI 线程写。
-                                    dioxus::prelude::spawn(async move {
-                                        match rx.await {
-                                            Ok(Ok(rows)) => {
-                                                if gen() != g {
-                                                    return; // 过期结果,丢弃
-                                                }
-                                                hits.set(rows);
-                                                error.set(None);
-                                                searching.set(false);
-                                            }
-                                            Ok(Err(e)) => {
-                                                if gen() != g {
-                                                    return; // 过期结果,丢弃
-                                                }
-                                                error.set(Some(e));
-                                                searching.set(false);
-                                            }
-                                            // Err = 被更新的输入取代(或工作线程退出)→ 不动 UI。
-                                            Err(_) => {}
-                                        }
-                                    });
-                                }
-                                Err(e) => error.set(Some(format!("搜索线程启动失败:{e}"))),
-                            }
-                        }
-                    },
-                    onkeydown: move |e: Event<KeyboardData>| {
-                        if e.key() == Key::Escape {
-                            query.set(String::new());
-                            hits.set(Vec::new());
-                            error.set(None);
-                            searching.set(false);
-                            // 作废还在后台跑的搜索:代际号 +1,回来的结果会被丢弃。
-                            gen.set(gen() + 1);
-                        }
-                    },
-                }
-            }
-            if let Some(err) = error() {
-                p { style: "color:var(--danger);", "{err}" }
-            }
-            if searching() {
-                p { style: "color:var(--muted);", "搜索中…" }
-            }
-            if !query.read().trim().is_empty() && hits.read().is_empty() && error.read().is_none() && !searching() {
-                p { style: "color:var(--muted);", "无命中(尝试缩短关键词)" }
-            }
-            if query.read().trim().is_empty() && hits.read().is_empty() {
-                p { style: "color:var(--muted);", "在搜索框输入关键词,匹配 card.title + card.body。" }
-            }
-            for (i, h) in hits.read().iter().enumerate() {
-                div {
-                    key: "{h.id}",
-                    style: "border:1px solid var(--border); border-radius:8px; padding:12px; margin:8px 0; background:var(--card);",
-                    div {
-                        style: "color:var(--muted); font-size:12px; margin-bottom:4px;",
-                        "{i+1}. "
-                        span {
-                            style: "margin-right:8px; padding:2px 6px; border-radius:4px; background:var(--code-bg);",
-                            "{h.match_kind:?}"
-                        }
-                        span { "{h.src}" }
-                        span { style: "float:right;", "score {h.score:.3}" }
-                    }
-                    p { style: "margin:6px 0; font-weight:600;", "{h.title}" }
-                    p { style: "margin:6px 0;", "{h.body}" }
-                    if let Some(note) = h.source_note.as_ref() {
-                        p { style: "margin:6px 0; color:var(--muted); font-size:12px;",
-                            "来源:{note}" }
-                    }
-                    p { style: "margin:0; color:var(--muted); font-size:12px;", "id: {h.id}" }
-                }
-            }
-        }
+        SearchPage { spec: search_spec() }
     }
 }
 
@@ -142,34 +38,33 @@ pub fn CardsPage() -> Element {
 mod ssr_tests {
     //! 用 dioxus-ssr 渲染 CardsPage → 关键结构断言。
     use super::*;
-    use crate::state::AppSettings;
-    use dioxus_ssr::render;
+    use crate::ui::test_support::{fixture_state, render_page};
 
-    fn render_with_state(state: AppState) -> String {
-        fn harness(state: AppState) -> Element {
-            use_context_provider(|| state);
-            rsx! { CardsPage {} }
-        }
-        let mut dom = VirtualDom::new_with_props(harness, state);
-        dom.rebuild_in_place();
-        render(&dom)
-    }
-
-    fn fixture_state() -> AppState {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let settings = AppSettings {
-            data_root: dir.path().to_path_buf(),
-            db_path: dir.path().join("test.db"),
-            ..Default::default()
-        };
-        AppState::bootstrap_from(settings)
+    /// Cards 页入口 —— 必须是**无捕获**的 `fn() -> Element`
+    /// (Dioxus 0.7 的 `VirtualDom::new_with_props` 只接这样的 fn pointer)。
+    fn page() -> Element {
+        rsx! { CardsPage {} }
     }
 
     #[test]
     fn cards_page_contains_search_box_and_hint() {
-        let html = render_with_state(fixture_state());
+        let html = render_page(page, fixture_state());
         assert!(html.contains("背题卡片"), "页面标题必须存在");
         assert!(html.contains("search-input"), "搜索框必须存在");
         assert!(html.contains("在搜索框输入关键词"), "空态提示必须存在");
+    }
+
+    #[test]
+    fn cards_page_keeps_its_own_placeholder() {
+        // Ask 页与 Cards 页的 placeholder 必须各自保持 —— 共享实现不该把它们抹平。
+        let html = render_page(page, fixture_state());
+        assert!(
+            html.contains("搜索问答材料"),
+            "Cards 页的 placeholder 必须存在: {html}"
+        );
+        assert!(
+            !html.contains("搜索题库"),
+            "Cards 页不该出现 Ask 页的 placeholder"
+        );
     }
 }
