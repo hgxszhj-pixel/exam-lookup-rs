@@ -13,6 +13,12 @@
 use crate::ui::common::{SearchPage, SearchPageSpec, SearchTarget};
 use dioxus::prelude::*;
 
+/// 浏览模式默认列出的卡片数。
+///
+/// 此前这个页面**一进来是空的** —— 卡片只在用户输入关键词后才出现
+/// (用户反馈:「界面怎么没有题目」)。现在默认列出前 N 张,搜索框变成**筛选**。
+const CARD_BROWSE_LIMIT: usize = 32;
+
 /// 一次查询返回的问答材料命中条数上限。
 const CARDS_HIT_LIMIT: usize = 32;
 
@@ -22,6 +28,11 @@ fn search_spec() -> SearchPageSpec {
         placeholder: "搜索问答材料(crawl/*问答.json,按 / 聚焦)".to_string(),
         heading: Some("背题卡片".to_string()),
         empty_hint: Some("在搜索框输入关键词,匹配 card.title + card.body。".to_string()),
+        // **浏览模式**:进页面先列前 32 张,搜索框变成筛选(用户反馈「界面怎么没有题目」)。
+        browse_limit: Some(CARD_BROWSE_LIMIT),
+        browse_hint: Some(format!(
+            "默认列出前 {CARD_BROWSE_LIMIT} 张;输入关键词可搜索全部卡片。"
+        )),
         thread_name: "cards-search".to_string(),
         target: SearchTarget::Cards { limit: CARDS_HIT_LIMIT },
     }
@@ -38,7 +49,7 @@ pub fn CardsPage() -> Element {
 mod ssr_tests {
     //! 用 dioxus-ssr 渲染 CardsPage → 关键结构断言。
     use super::*;
-    use crate::ui::test_support::{fixture_state, render_page};
+    use crate::ui::test_support::{fixture_state, fixture_state_with_cards, render_page};
 
     /// Cards 页入口 —— 必须是**无捕获**的 `fn() -> Element`
     /// (Dioxus 0.7 的 `VirtualDom::new_with_props` 只接这样的 fn pointer)。
@@ -52,6 +63,28 @@ mod ssr_tests {
         assert!(html.contains("背题卡片"), "页面标题必须存在");
         assert!(html.contains("search-input"), "搜索框必须存在");
         assert!(html.contains("在搜索框输入关键词"), "空态提示必须存在");
+    }
+
+    /// **浏览模式**:进页面就该看到卡片,而不是一片空白。
+    ///
+    /// 用户反馈「界面怎么没有题目」—— 卡片此前只在输入关键词后才出现。
+    /// 这个用例钉住「空查询也能列出卡片」,并顺带钉住浏览态的提示文案。
+    #[test]
+    fn cards_page_lists_cards_without_any_query() {
+        let html = render_page(page, fixture_state_with_cards());
+        assert!(
+            html.contains("什么是网络安全?"),
+            "空查询时也应该列出卡片(浏览模式): {html}"
+        );
+        assert!(
+            html.contains("默认列出前"),
+            "浏览模式应给出提示: {html}"
+        );
+        // 浏览出来的行没有「匹配方式」这回事 —— 那个角标只在**搜索**时显示。
+        assert!(
+            !html.contains(">Like<"),
+            "浏览模式不该显示命中方式角标: {html}"
+        );
     }
 
     #[test]

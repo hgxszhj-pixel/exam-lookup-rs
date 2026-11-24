@@ -49,3 +49,33 @@ pub(crate) fn render_page(page: fn() -> Element, state: AppState) -> String {
     dom.rebuild_in_place();
     render(&dom)
 }
+
+/// 造一个**索引里真有卡片**的 AppState(浏览模式要用)。
+///
+/// 写一个 `crawl/示例-问答.json` 并建索引 —— 浏览模式走的是
+/// `AppState::browse_cards`(直接查 `card` 表),不经过 FTS,
+/// 所以库里得有卡片才看得到东西。
+pub(crate) fn fixture_state_with_cards() -> AppState {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let crawl = dir.path().join("crawl");
+    std::fs::create_dir_all(&crawl).expect("mkdir crawl");
+    std::fs::write(
+        crawl.join("示例-问答.json"),
+        r#"{
+            "meta": {"title": "示例问答"},
+            "questions": [
+                {"chapter": "第一章", "num": 1, "q": "什么是网络安全?", "a": "网络系统的防护", "_book": "示例书", "_src": "语料库定义句"}
+            ]
+        }"#,
+    )
+    .expect("write crawl fixture");
+    let db_path = dir.path().join("cards.db");
+    let mut builder = exam_engine::IndexBuilder::open(&db_path).expect("open index");
+    builder.rebuild(dir.path()).expect("rebuild");
+    let settings = AppSettings {
+        data_root: dir.path().to_path_buf(),
+        db_path,
+        ..Default::default()
+    };
+    AppState::bootstrap_from(settings)
+}

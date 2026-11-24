@@ -2,7 +2,9 @@
 
 use crate::wrongbook::WrongBookStore;
 use exam_engine::watcher::DataRootWatcher;
-use exam_engine::{BuildStats, CardHit, EngineError, IndexBuilder, SearchHit, SearchQuery};
+use exam_engine::{
+    BuildStats, CardHit, EngineError, IndexBuilder, MatchKind, SearchHit, SearchQuery,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -351,6 +353,43 @@ impl AppState {
             .read()
             .map(|s| s.clone())
             .unwrap_or(DbStatus::Unloaded)
+    }
+
+    /// **浏览模式**:取前 N 张卡片 —— 要的是「有什么」,不是「匹配什么」。
+    ///
+    /// 直接查 `card` 表,**不走 FTS**:浏览时根本没有查询词。
+    ///
+    /// 卡片页此前是**空白**的 —— 卡片只在用户输入关键词后才出现
+    /// (用户反馈:「界面怎么没有题目」)。现在默认列出前 N 张,搜索框变成**筛选**。
+    ///
+    /// SQL 放在这儿而不是 UI 层:本仓的边界是「UI 通过 `AppState` 碰 DB」。
+    pub fn browse_cards(&self, limit: usize) -> Result<Vec<CardHit>, String> {
+        let guard = self.db.lock().map_err(|e| e.to_string())?;
+        let Some(conn) = guard.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn
+            .prepare("SELECT id, src, title, body, source_note FROM card ORDER BY src, id LIMIT ?1")
+            .map_err(|e| format!("prepare 失败:{e}"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![limit as i64], |r| {
+                Ok(CardHit {
+                    id: r.get(0)?,
+                    src: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    title: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    body: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    source_note: r.get(4)?,
+                    score: 0.0,
+                    // 浏览模式没有「匹配方式」;UI 上那一栏只在**搜索**时才显示。
+                    match_kind: MatchKind::Like,
+                })
+            })
+            .map_err(|e| format!("查询失败:{e}"))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("读行失败:{e}"))?);
+        }
+        Ok(out)
     }
 
     /// 从 `data_root`(bank JSON + crawl 目录)重建索引到 `db_path`。

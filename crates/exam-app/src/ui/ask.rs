@@ -21,6 +21,9 @@ fn search_spec() -> SearchPageSpec {
         heading: None,
         // Ask 页历史上没有「在搜索框输入关键词」这条空态提示 —— 保持不变。
         empty_hint: None,
+        // Ask 页**不浏览**:空查询就空着(保持原样)。
+        browse_limit: None,
+        browse_hint: None,
         thread_name: "ask-search".to_string(),
         target: SearchTarget::Questions { limit: ASK_HIT_LIMIT },
     }

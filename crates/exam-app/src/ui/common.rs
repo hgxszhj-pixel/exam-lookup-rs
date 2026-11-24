@@ -202,6 +202,10 @@ pub struct SearchPageSpec {
     pub heading: Option<String>,
     /// 额外的空态提示;`None` = 不显示。
     pub empty_hint: Option<String>,
+    /// **浏览模式**:查询词为空时先列前 N 条;`None` = 不浏览(空查询就空着)。
+    pub browse_limit: Option<usize>,
+    /// 浏览模式下的提示文案(例如「默认列出前 32 张」);`None` = 不显示。
+    pub browse_hint: Option<String>,
     /// 后台搜索线程名(诊断用)。
     pub thread_name: String,
     /// 查什么(题库 / 问答材料)以及查多少条。
@@ -269,6 +273,8 @@ pub fn SearchPage(spec: SearchPageSpec) -> Element {
         placeholder,
         heading,
         empty_hint,
+        browse_limit,
+        browse_hint,
         thread_name,
         target,
     } = spec;
@@ -292,6 +298,28 @@ pub fn SearchPage(spec: SearchPageSpec) -> Element {
         })
         .map_err(|e| e.to_string())
     });
+
+    // **浏览模式**:查询词为空时,先列前 N 条,而不是给用户一片空白。
+    // `use_hook` 只在首帧跑一次 —— 重建索引后需重新进本页才刷新(见 R-060 的「已知限制」)。
+    let browse: Vec<HitView> = use_hook(|| {
+        let st = state.clone();
+        match browse_limit {
+            Some(n) => st
+                .browse_cards(n)
+                .unwrap_or_default()
+                .into_iter()
+                .map(HitView::from)
+                .collect(),
+            None => Vec::new(),
+        }
+    });
+    // 当前该显示什么:空查询 ⇒ 浏览列表;有查询 ⇒ 搜索结果。
+    let shown: Vec<HitView> = if query.read().trim().is_empty() {
+        browse.clone()
+    } else {
+        hits.read().clone()
+    };
+    let browsing = query.read().trim().is_empty() && !browse.is_empty();
 
     rsx! {
         main {
@@ -381,20 +409,27 @@ pub fn SearchPage(spec: SearchPageSpec) -> Element {
                 p { style: "color:var(--muted);", "无命中(尝试缩短关键词)" }
             }
             if let Some(hint) = &empty_hint {
-                if query.read().trim().is_empty() && hits.read().is_empty() {
+                if query.read().trim().is_empty() && shown.is_empty() {
                     p { style: "color:var(--muted);", "{hint}" }
                 }
             }
-            for (i, h) in hits.read().iter().enumerate() {
+            if browsing {
+                if let Some(hint) = &browse_hint {
+                    p { style: "color:var(--muted); font-size:12px;", "{hint}" }
+                }
+            }
+            for (i, h) in shown.iter().enumerate() {
                 div {
                     key: "{h.id}",
                     style: "border:1px solid var(--border); border-radius:8px; padding:12px; margin:8px 0; background:var(--card);",
                     div {
                         style: "color:var(--muted); font-size:12px; margin-bottom:4px;",
                         "{i+1}. "
-                        span {
-                            style: "margin-right:8px; padding:2px 6px; border-radius:4px; background:var(--code-bg);",
-                            "{h.match_kind:?}"
+                        if !browsing {
+                            span {
+                                style: "margin-right:8px; padding:2px 6px; border-radius:4px; background:var(--code-bg);",
+                                "{h.match_kind:?}"
+                            }
                         }
                         span { "{h.src}" }
                         span { style: "float:right;", "score {h.score:.3}" }
