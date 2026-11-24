@@ -1,7 +1,8 @@
 //! Shell:顶栏(Logo + Tabs + DB 状态徽章 + 帮助按钮)。
 
 use crate::router::Route;
-use crate::state::{AppState, DbStatus};
+use crate::state::AppState;
+use crate::ui::common::{DbStatusIndicator, DbStatusVariant};
 use dioxus::prelude::*;
 use dioxus_router::{use_navigator, use_route};
 
@@ -42,37 +43,13 @@ pub fn Shell(on_help_toggle: EventHandler<MouseEvent>) -> Element {
                     }
                 }
             }
-            DbStatusBadge { status }
+            DbStatusIndicator { status, variant: DbStatusVariant::Badge }
             span { style: "flex:1;" }
             button {
                 title: "帮助 (?)",
                 onclick: move |e| on_help_toggle.call(e),
                 "?"
             }
-        }
-    }
-}
-
-#[component]
-fn DbStatusBadge(status: DbStatus) -> Element {
-    let (color, text, title) = match &status {
-        DbStatus::Unloaded => (
-            "var(--muted)",
-            "DB: 未加载".to_string(),
-            "尚未尝试加载".to_string(),
-        ),
-        DbStatus::Ready { questions } => (
-            "var(--success)",
-            format!("DB: 就绪 ({questions} 题)"),
-            format!("题数 {questions}"),
-        ),
-        DbStatus::Error(e) => ("var(--danger)", "DB: 错误".to_string(), e.clone()),
-    };
-    rsx! {
-        span {
-            style: "color:{color}; font-size:12px; padding:2px 8px; border:1px solid {color}; border-radius:4px;",
-            title: "{title}",
-            "{text}"
         }
     }
 }

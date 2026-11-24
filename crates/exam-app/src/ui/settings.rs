@@ -275,30 +275,13 @@ mod ssr_tests {
     //! 防 Phase M / Phase I+ 后续重构误删关键结构。
     use super::*;
     use crate::state::AppSettings;
-    use dioxus_ssr::render;
+    use crate::ui::test_support::{fixture_state_with_auto_rebuild, render_page};
 
-    /// 包一层组件,把 AppState 注入 Context 后渲染 SettingsPage。
-    /// 必须是 `fn(AppState) -> Element` 才能配合 `VirtualDom::new_with_props`
-    /// (Dioxus 0.7 严格约束:`VirtualDom::new` 只接无 capture 的 fn pointer)。
-    fn render_with_state(state: AppState) -> String {
-        fn harness(state: AppState) -> Element {
-            use_context_provider(|| state);
-            rsx! { SettingsPage {} }
-        }
-        let mut dom = VirtualDom::new_with_props(harness, state);
-        dom.rebuild_in_place();
-        render(&dom)
-    }
-
-    fn fixture_state(auto_rebuild: bool) -> AppState {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let settings = AppSettings {
-            data_root: dir.path().to_path_buf(),
-            db_path: dir.path().join("test.db"),
-            auto_rebuild,
-            ..Default::default()
-        };
-        AppState::bootstrap_from(settings)
+    /// Settings 页入口 —— 必须是**无捕获**的 `fn() -> Element` 才能配合
+    /// `VirtualDom::new_with_props`(Dioxus 0.7 严格约束:只接无 capture 的
+    /// fn pointer)。夹具与渲染机制住在 `ui::test_support`,只此一份(R-051)。
+    fn page() -> Element {
+        rsx! { SettingsPage {} }
     }
 
     /// T4c:主题下拉框必须**显示当前主题**。
@@ -316,7 +299,7 @@ mod ssr_tests {
             theme: Theme::Dark,
             auto_rebuild: false,
         };
-        let html = render_with_state(AppState::bootstrap_from(settings));
+        let html = render_page(page, AppState::bootstrap_from(settings));
 
         // 下拉框的当前值必须跟着主题走(不是只在 option 上打 selected)。
         // 断言要看**select 自己的开标签** —— option 上也有 `value="dark"`,
@@ -335,8 +318,7 @@ mod ssr_tests {
 
     #[test]
     fn settings_page_contains_key_sections_when_disabled() {
-        let s = fixture_state(false);
-        let html = render_with_state(s);
+        let html = render_page(page, fixture_state_with_auto_rebuild(false));
 
         // 关键结构
         assert!(html.contains("设置"), "页面标题 '设置' 必须出现");
@@ -362,8 +344,7 @@ mod ssr_tests {
 
     #[test]
     fn settings_page_shows_enabled_text_when_auto_rebuild_on() {
-        let s = fixture_state(true);
-        let html = render_with_state(s);
+        let html = render_page(page, fixture_state_with_auto_rebuild(true));
 
         assert!(
             html.contains("已启用"),

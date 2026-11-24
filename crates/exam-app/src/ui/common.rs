@@ -1,10 +1,16 @@
 //! 页面之间共用的 UI 组件与工具(与具体页面无关的东西住这里)。
 //!
-//! **为什么有这一个模块**:`SearchExecutor`(防抖 + 后台执行)和 `DbStatusBanner`
-//! (DB 状态横幅)原先住在 `ui/ask.rs` 里,于是 `ui/cards.rs` 不得不
+//! **为什么有这一个模块**:`SearchExecutor`(防抖 + 后台执行)和 DB 状态指示器
+//! 原先住在 `ui/ask.rs` 里,于是 `ui/cards.rs` 不得不
 //! `use crate::ui::ask::{...}` —— 一个页面模块去够兄弟页面的私货。
 //! Standards 轴的 "Feature Envy" 指的就是这个。搬到中立模块后,两个页面都从
 //! 同一个地方取。
+//!
+//! **R-051(U2)**:这里还住着「搜索页」的共享实现 —— ask 页与 cards 页以前是
+//! 两份几乎一样的代码(81% 重复),现在两页都是 [`SearchPage`] 的薄包装:
+//! 输入框、防抖、后台搜索、代际号丢弃过期结果、空态文案、命中卡片外壳
+//! **只写一份**;两页真正不同的只有「查什么」([`SearchPageSpec::run`])和
+//! 「命中正文长什么样」([`HitBody`])。
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -12,7 +18,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 
-use crate::state::DbStatus;
+use crate::state::{AppState, DbStatus};
+use exam_engine::{CardHit, MatchKind, SearchHit};
 
 /// 搜索防抖窗口(毫秒)。
 ///
@@ -114,29 +121,352 @@ impl<T: Send + 'static> SearchExecutor<T> {
     }
 }
 
-/// DB 未就绪时的可执行提示。Ready 且题数 = 0 时同样提示(避免空表零命中)。
+/// 一条命中结果的**统一视图**。
+///
+/// ask 页的命中是题库题(`SearchHit`:题干 + 答案),cards 页的命中是问答材料
+/// (`CardHit`:标题 + 正文 + 来源说明)。两者的**外壳**(序号 / 命中方式 / 来源 /
+/// 分数)完全一样,只有正文不同 —— 于是正文被收敛成 [`HitBody`] 这个枚举,
+/// 共享的页面组件就不必泛型化。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitView {
+    /// 命中 id(同时用作卡片 key 与页面底部的 "id: …")。
+    pub id: String,
+    /// 来源标识(题库名 / 卡片文件名)。
+    pub src: String,
+    /// 相关度分数。
+    pub score: f64,
+    /// 命中方式(FTS 命中 / LIKE 兜底)。
+    pub match_kind: MatchKind,
+    /// 命中正文。
+    pub body: HitBody,
+}
+
+/// 命中正文的两种形态 —— 共享组件里**唯一**按结果类型分叉的地方。
+#[derive(Debug, Clone, PartialEq)]
+pub enum HitBody {
+    /// 题库命中:题干 + 答案。
+    Question {
+        /// 题干。
+        question: String,
+        /// 答案。
+        answer: String,
+    },
+    /// 问答材料命中:标题 + 正文(+ 可选的来源说明)。
+    Card {
+        /// 卡片标题。
+        title: String,
+        /// 卡片正文。
+        body: String,
+        /// 来源说明(crawl JSON 的 `_src`)。
+        source_note: Option<String>,
+    },
+}
+
+impl From<SearchHit> for HitView {
+    fn from(h: SearchHit) -> Self {
+        Self {
+            id: h.id,
+            src: h.src,
+            score: h.score,
+            match_kind: h.match_kind,
+            body: HitBody::Question {
+                question: h.question,
+                answer: h.answer,
+            },
+        }
+    }
+}
+
+impl From<CardHit> for HitView {
+    fn from(h: CardHit) -> Self {
+        Self {
+            id: h.id,
+            src: h.src,
+            score: h.score,
+            match_kind: h.match_kind,
+            body: HitBody::Card {
+                title: h.title,
+                body: h.body,
+                source_note: h.source_note,
+            },
+        }
+    }
+}
+
+/// 搜索页的规格 —— 抽出共享实现之后,每个页面要说明的**全部**差异。
+#[derive(Clone, PartialEq)]
+pub struct SearchPageSpec {
+    /// 搜索框 placeholder。
+    pub placeholder: String,
+    /// 页面标题(`h1`);`None` = 不显示标题。
+    pub heading: Option<String>,
+    /// 额外的空态提示;`None` = 不显示。
+    pub empty_hint: Option<String>,
+    /// 后台搜索线程名(诊断用)。
+    pub thread_name: String,
+    /// 查什么(题库 / 问答材料)以及查多少条。
+    pub target: SearchTarget,
+}
+
+/// 搜索目标 —— 两页真正不同的「查什么」。
+///
+/// 做成**数据**而不是函数指针,是为了让规格能被诚实地比较
+/// (`PartialEq` 派生的 compare)—— 函数指针比较在 Rust 里是「不可预测」的
+/// (`unpredictable_function_pointer_comparisons`),拿它做 memoization 的
+/// 依据不靠谱。
+#[derive(Clone, Copy, PartialEq)]
+pub enum SearchTarget {
+    /// 题库题(`q` / `q_fts`),命中上限由页面给出。
+    Questions {
+        /// 最多返回多少条命中。
+        limit: usize,
+    },
+    /// 问答材料(`card` / `card_fts`),命中上限由页面给出。
+    Cards {
+        /// 最多返回多少条命中。
+        limit: usize,
+    },
+}
+
+/// 一条命中的正文(ask: 题干 + 答案;cards: 标题 + 正文 + 来源说明)。
+fn hit_body(body: &HitBody) -> Element {
+    match body {
+        HitBody::Question { question, answer } => rsx! {
+            p { style: "margin:6px 0;", "{question}" }
+            p { style: "margin:6px 0; color:var(--success);", "答案:{answer}" }
+        },
+        HitBody::Card {
+            title,
+            body,
+            source_note,
+        } => rsx! {
+            p { style: "margin:6px 0; font-weight:600;", "{title}" }
+            p { style: "margin:6px 0;", "{body}" }
+            if let Some(note) = source_note {
+                p { style: "margin:6px 0; color:var(--muted); font-size:12px;",
+                    "来源:{note}" }
+            }
+        },
+    }
+}
+
+/// 搜索页的共享实现(ask / cards 两页共用)。
+///
+/// **搜索跑在后台线程,而且带防抖**(M4)。
+///
+/// 旧实现:`oninput` 直接调 `state.search(...)` —— 那是 **UI 线程**上的同步调用,
+/// 而搜索的 LIKE 兜底是 `q.nq LIKE '%…%'`(全表扫描,题库 ~1768 行)。
+/// 中文输入法**组字期间每敲一个字都会触发一次 `oninput`**,于是每敲一键就卡一次窗口。
+/// 附带伤害:`state.search()` 全程持着 DB 锁,watcher 的索引重建也被搜索堵住。
+///
+/// 现在:输入 → [`SearchExecutor`](后台 OS 线程 + 防抖)→ 结果经 oneshot 回 UI 线程。
+///
+/// 数字键 1-9 跳转靠按钮组(避免 wasm-bindgen 跨 desktop 依赖)。
 #[component]
-pub fn DbStatusBanner(status: DbStatus) -> Element {
-    match status {
-        DbStatus::Unloaded => rsx! {
-            div {
-                style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--border); border-radius:6px; color:var(--muted);",
-                "DB 尚未加载。请到 Settings 检查 data_root / db_path,然后重启。"
+pub fn SearchPage(spec: SearchPageSpec) -> Element {
+    let state = use_context::<AppState>();
+    let SearchPageSpec {
+        placeholder,
+        heading,
+        empty_hint,
+        thread_name,
+        target,
+    } = spec;
+    let mut query = use_signal(String::new);
+    let mut hits: Signal<Vec<HitView>> = use_signal(Vec::new);
+    let mut error = use_signal(|| Option::<String>::None);
+    // 搜索中(请求已发出,结果还没回来)。
+    let mut searching = use_signal(|| false);
+    // 代际号:每次输入 +1。回填结果前先比对,过期结果直接丢弃。
+    let mut gen = use_signal(|| 0u64);
+    // 后台搜索执行器(UI 线程创建,查询跑在后台线程)。
+    let executor = use_hook(|| {
+        let st = state.clone();
+        SearchExecutor::spawn(&thread_name, move |q| match target {
+            SearchTarget::Questions { limit } => st
+                .search(q, None, limit)
+                .map(|rows| rows.into_iter().map(HitView::from).collect()),
+            SearchTarget::Cards { limit } => st
+                .search_cards(q, limit)
+                .map(|rows| rows.into_iter().map(HitView::from).collect()),
+        })
+        .map_err(|e| e.to_string())
+    });
+
+    rsx! {
+        main {
+            id: "main",
+            style: "max-width:880px; margin:0 auto; padding:24px 16px;",
+            DbStatusIndicator {
+                status: state.db_status_snapshot(),
+                variant: DbStatusVariant::Banner,
             }
-        },
-        DbStatus::Error(e) => rsx! {
-            div {
-                style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--danger); border-radius:6px; color:var(--danger);",
-                "DB 加载失败:{e} — 请到 Settings 确认路径。"
+            if let Some(title) = heading {
+                h1 { "{title}" }
             }
-        },
-        DbStatus::Ready { questions: 0 } => rsx! {
             div {
-                style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--border); border-radius:6px; color:var(--muted);",
-                "DB 已就绪但题数为 0。请确认 data_root/banks 下有题库 JSON,然后重启重建索引。"
+                style: "display:flex; align-items:center; gap:8px; margin-bottom:16px;",
+                input {
+                    r#type: "search",
+                    id: "search-input",
+                    placeholder: "{placeholder}",
+                    autofocus: true,
+                    value: "{query}",
+                    oninput: {
+                        let executor = executor.clone();
+                        move |e: Event<FormData>| {
+                            let v = e.value().to_string();
+                            query.set(v.clone());
+                            // 代际号 +1:本次输入作废了之前所有还没回来的结果。
+                            let g = gen() + 1;
+                            gen.set(g);
+                            let q = v.trim().to_string();
+                            if q.is_empty() {
+                                hits.set(Vec::new());
+                                error.set(None);
+                                searching.set(false);
+                                return;
+                            }
+                            match &executor {
+                                Ok(ex) => {
+                                    let rx = ex.submit(q);
+                                    searching.set(true);
+                                    // 结果回到 **UI 线程** 再写 signal —— signal 只能在 UI 线程写,
+                                    // 否则不会触发重渲染(同 `ui/settings.rs` 的「重建索引」)。
+                                    dioxus::prelude::spawn(async move {
+                                        match rx.await {
+                                            Ok(Ok(rows)) => {
+                                                if gen() != g {
+                                                    return; // 过期结果,丢弃
+                                                }
+                                                hits.set(rows);
+                                                error.set(None);
+                                                searching.set(false);
+                                            }
+                                            Ok(Err(e)) => {
+                                                if gen() != g {
+                                                    return; // 过期结果,丢弃
+                                                }
+                                                error.set(Some(e));
+                                                searching.set(false);
+                                            }
+                                            // Err = 被更新的输入取代(或工作线程退出)→ 不动 UI。
+                                            Err(_) => {}
+                                        }
+                                    });
+                                }
+                                Err(e) => error.set(Some(format!("搜索线程启动失败:{e}"))),
+                            }
+                        }
+                    },
+                    onkeydown: move |e: Event<KeyboardData>| {
+                        if e.key() == Key::Escape {
+                            query.set(String::new());
+                            hits.set(Vec::new());
+                            error.set(None);
+                            searching.set(false);
+                            // 作废还在后台跑的搜索:代际号 +1,回来的结果会被丢弃。
+                            gen.set(gen() + 1);
+                        }
+                    },
+                }
             }
+            if let Some(err) = error() {
+                p { style: "color:var(--danger);", "{err}" }
+            }
+            if searching() {
+                p { style: "color:var(--muted);", "搜索中…" }
+            }
+            if !query.read().trim().is_empty() && hits.read().is_empty() && error.read().is_none() && !searching() {
+                p { style: "color:var(--muted);", "无命中(尝试缩短关键词)" }
+            }
+            if let Some(hint) = &empty_hint {
+                if query.read().trim().is_empty() && hits.read().is_empty() {
+                    p { style: "color:var(--muted);", "{hint}" }
+                }
+            }
+            for (i, h) in hits.read().iter().enumerate() {
+                div {
+                    key: "{h.id}",
+                    style: "border:1px solid var(--border); border-radius:8px; padding:12px; margin:8px 0; background:var(--card);",
+                    div {
+                        style: "color:var(--muted); font-size:12px; margin-bottom:4px;",
+                        "{i+1}. "
+                        span {
+                            style: "margin-right:8px; padding:2px 6px; border-radius:4px; background:var(--code-bg);",
+                            "{h.match_kind:?}"
+                        }
+                        span { "{h.src}" }
+                        span { style: "float:right;", "score {h.score:.3}" }
+                    }
+                    {hit_body(&h.body)}
+                    p { style: "margin:0; color:var(--muted); font-size:12px;", "id: {h.id}" }
+                }
+            }
+        }
+    }
+}
+
+/// DB 状态的呈现变体。
+#[derive(Clone, Copy, PartialEq)]
+pub enum DbStatusVariant {
+    /// 顶栏徽章:一行紧凑状态,**始终**显示。
+    Badge,
+    /// 页面横幅:只在「需要用户动手」时显示,并给出处理指引。
+    Banner,
+}
+
+/// DB 状态指示器 —— 顶栏徽章与页面横幅的**唯一实现**。
+///
+/// 以前是两个近义组件:一个 match 一遍 `DbStatus` 出徽章,另一个再 match 一遍出横幅,
+/// 于是「什么状态算健康」这条约定被抄了两份,改一处容易忘另一处。
+/// 现在两处都走这一个组件,长相差异由 [`DbStatusVariant`] 显式表达。
+#[component]
+pub fn DbStatusIndicator(status: DbStatus, variant: DbStatusVariant) -> Element {
+    match variant {
+        DbStatusVariant::Badge => {
+            let (color, text, title) = match &status {
+                DbStatus::Unloaded => (
+                    "var(--muted)",
+                    "DB: 未加载".to_string(),
+                    "尚未尝试加载".to_string(),
+                ),
+                DbStatus::Ready { questions } => (
+                    "var(--success)",
+                    format!("DB: 就绪 ({questions} 题)"),
+                    format!("题数 {questions}"),
+                ),
+                DbStatus::Error(e) => ("var(--danger)", "DB: 错误".to_string(), e.clone()),
+            };
+            rsx! {
+                span {
+                    style: "color:{color}; font-size:12px; padding:2px 8px; border:1px solid {color}; border-radius:4px;",
+                    title: "{title}",
+                    "{text}"
+                }
+            }
+        }
+        DbStatusVariant::Banner => match &status {
+            DbStatus::Unloaded => rsx! {
+                div {
+                    style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--border); border-radius:6px; color:var(--muted);",
+                    "DB 尚未加载。请到 Settings 检查 data_root / db_path,然后重启。"
+                }
+            },
+            DbStatus::Error(e) => rsx! {
+                div {
+                    style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--danger); border-radius:6px; color:var(--danger);",
+                    "DB 加载失败:{e} — 请到 Settings 确认路径。"
+                }
+            },
+            DbStatus::Ready { questions: 0 } => rsx! {
+                div {
+                    style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--border); border-radius:6px; color:var(--muted);",
+                    "DB 已就绪但题数为 0。请确认 data_root/banks 下有题库 JSON,然后重启重建索引。"
+                }
+            },
+            DbStatus::Ready { .. } => rsx! { Fragment {} },
         },
-        DbStatus::Ready { .. } => rsx! { Fragment {} },
     }
 }
 
