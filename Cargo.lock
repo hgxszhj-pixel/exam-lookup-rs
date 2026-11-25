@@ -1546,6 +1546,7 @@ dependencies = [
  "dirs 5.0.1",
  "exam-engine",
  "futures-channel",
+ "futures-executor",
  "proptest",
  "rusqlite",
  "serde",

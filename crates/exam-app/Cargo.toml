@@ -45,3 +45,8 @@ dirs = "5.0"
 tempfile = "3"
 dioxus-ssr = "0.7.9"
 proptest.workspace = true
+# 测试专用执行器 —— 只用来在单测里把 future 跑完(`background.rs` 的
+# 「点按钮 → 后台线程 → 结果回 UI」链路需要 await)。
+# 生产代码不用它:Dioxus 自带运行时。锁文件里本来就有 0.3.34(传递依赖),
+# 所以不会多拉任何东西。
+futures-executor = "0.3"

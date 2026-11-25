@@ -2,6 +2,7 @@
 
 mod app;
 mod atomic_write;
+mod background;
 mod router;
 mod state;
 mod ui;

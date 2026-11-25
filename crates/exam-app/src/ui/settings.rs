@@ -2,7 +2,6 @@
 
 use crate::state::{apply_theme_to_root, save_settings, AppSettings, AppState, DbStatus, Theme};
 use dioxus::prelude::*;
-use futures_channel::oneshot;
 
 #[component]
 pub fn SettingsPage() -> Element {
@@ -231,28 +230,36 @@ pub fn SettingsPage() -> Element {
                             //   1) 窗口全程无响应(拿不到事件、不重绘);
                             //   2) `rebuilding.set(true)` 与 `set(false)` 在同一个同步回调里,
                             //      中间没有让出点 → "重建中…" 永远渲染不出来。
+                            //
+                            // 「起线程 → 干活 → 送回结果」这一段抽在 `background::run_in_background`
+                            // 里 —— 因为 SSR **不派发 DOM 事件**,写在 onclick 里的话
+                            // 这条链路**没法测**(见 `background.rs` 的模块注释)。
                             let state_bg = state.clone();
-                            let (tx, rx) = oneshot::channel::<String>();
-                            if let Err(e) = std::thread::Builder::new()
-                                .name("manual-rebuild".into())
-                                .spawn(move || {
-                                    let msg = match state_bg.rebuild_index(&root, &dbp) {
-                                        Ok(stats) => format!(
-                                            "重建完成:banks={} questions={} cards={} errors={}",
-                                            stats.banks, stats.questions, stats.cards, stats.errors
-                                        ),
-                                        Err(e) => e.to_string(),
-                                    };
-                                    let _ = tx.send(msg);
-                                }) {
-                                rebuild_msg.set(Some(format!("重建线程启动失败:{e}")));
-                                rebuilding.set(false);
-                                return;
-                            }
                             // 结果回到 **UI 线程** 再更新 signal —— signal 只能在 UI 线程写,
                             // 否则不会触发重渲染。
                             dioxus::prelude::spawn(async move {
-                                let msg = rx.await.unwrap_or_else(|_| "重建线程异常退出".into());
+                                let msg = match crate::background::run_in_background(
+                                    "manual-rebuild",
+                                    move || {
+                                        match state_bg.rebuild_index(&root, &dbp) {
+                                            Ok(stats) => format!(
+                                                "重建完成:banks={} questions={} cards={} errors={}",
+                                                stats.banks, stats.questions, stats.cards, stats.errors
+                                            ),
+                                            Err(e) => e.to_string(),
+                                        }
+                                    },
+                                )
+                                .await
+                                {
+                                    crate::background::BackgroundResult::Done(msg) => msg,
+                                    crate::background::BackgroundResult::SpawnFailed(e) => {
+                                        format!("重建线程启动失败:{e}")
+                                    }
+                                    crate::background::BackgroundResult::Lost => {
+                                        "重建线程异常退出".to_string()
+                                    }
+                                };
                                 rebuild_msg.set(Some(msg));
                                 rebuilding.set(false);
                             });
