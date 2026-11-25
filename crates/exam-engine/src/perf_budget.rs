@@ -51,6 +51,16 @@ pub struct PerfBudget {
     /// 生效阈值必须**低于**这个值 —— 否则门禁就抓不住它了
     /// (见 [`catches_known_regression`])。`None` = 没有已知的回归参照。
     pub regression_ms: Option<f64>,
+    /// 这项指标的**保护**是不是由**比值判据**承担(而不是绝对阈值)?
+    ///
+    /// `build_index` 是:它的绝对阈值是**量级**级别的粗网(慢机器上要放宽,
+    /// 否则共享 runner 误红),抓「已知回归」靠的是
+    /// **比值**(生产路径 vs `RETURNING` 对照变体,同一轮同机量 —— 机器无关)。
+    ///
+    /// `true` 时,[`catches_known_regression`] 改为检查「比值上限 < 1.0」
+    /// —— 即比值**能**区分「完全退化成慢变体」;运行时是否真退化,
+    /// 由 `benches/perf.rs::ratio_gate` 量出来判。
+    pub ratio_protected: bool,
 }
 
 impl PerfBudget {
@@ -60,6 +70,7 @@ impl PerfBudget {
             name: self.name,
             limit_ms: self.limit_ms * scale,
             regression_ms: self.regression_ms,
+            ratio_protected: self.ratio_protected,
         }
     }
 
@@ -68,12 +79,34 @@ impl PerfBudget {
         self.limit_ms * clamp_scale(scale)
     }
 
+    /// 生效阈值 = 阈值 × 环境缩放(只许收紧)× 机器速度系数(按硬件放宽)。
+    ///
+    /// **两个系数是不同性质的东西,不能合成一个**:
+    ///
+    /// | 系数 | 来源 | 方向 | 上限 | 为什么 |
+    /// |---|---|---|---|---|
+    /// | 环境缩放 `scale` | `EXAM_PERF_BUDGET_SCALE` | **只许收紧** | [`MAX_SCALE`] = 1.0 | 人为把阈值放大 = 放走回归 = 假绿灯(2026-11-13 审计 T2) |
+    /// | 机器速度系数 `speed` | 同一轮里量出来的**对照变体**耗时 | 按硬件快慢 | [`MAX_SPEED_FACTOR`] = 4.0 | 慢机器上阈值不放宽 → 共享 runner 必误红 |
+    ///
+    /// 合成一个系数(`scale * speed`)是**错的**:[`clamp_scale`] 的上限 1.0 会把
+    /// `speed > 1` 的部分整个夹掉 —— 也就是恰好把「慢机器」这个唯一需要放宽的
+    /// 场景悄悄作废。
+    pub fn effective_limit_ms_on(&self, scale: f64, speed: f64) -> f64 {
+        self.limit_ms * clamp_scale(scale) * clamp_speed(speed)
+    }
+
     /// 缩放后的生效预算 —— 直接喂给 [`check`]。
     pub fn effective(&self, scale: f64) -> PerfBudget {
+        self.effective_on(scale, 1.0)
+    }
+
+    /// 生效预算 = 阈值 × 环境缩放 × 机器速度系数 —— 直接喂给 [`check`]。
+    pub fn effective_on(&self, scale: f64, speed: f64) -> PerfBudget {
         PerfBudget {
             name: self.name,
-            limit_ms: self.effective_limit_ms(scale),
+            limit_ms: self.effective_limit_ms_on(scale, speed),
             regression_ms: self.regression_ms,
+            ratio_protected: self.ratio_protected,
         }
     }
 }
@@ -200,6 +233,28 @@ pub fn parse_scale(raw: &str) -> f64 {
 /// 标定出来的(修复后 22.0 ms / 回归版 33.3 ms / 阈值 28 ms)。
 pub const MAX_SCALE: f64 = 1.0;
 
+/// 机器速度系数的下限 —— 快机器上阈值自动收紧(更严)。
+///
+/// 下限取 0.5 而不是「不设限」:机器快出一倍时阈值收紧一半已经够了,
+/// 再往下收会把「代码变快了」当成「回归」来报。
+pub const MIN_SPEED_FACTOR: f64 = 0.5;
+
+/// 机器速度系数的上限 —— 慢机器上阈值自动放宽(不误红)。
+///
+/// **4.0 是上限,不是「无上限」**:速度系数是**量出来的**,量错了(比如对照变体
+/// 那一轮正好撞上磁盘抖动)就可能离谱。放宽到 4 倍已经足够覆盖「CI 共享 runner
+/// 比开发机慢 3 倍」这种量级,再往上就是在给回归开后门。
+pub const MAX_SPEED_FACTOR: f64 = 4.0;
+
+/// 把机器速度系数夹进 [`MIN_SPEED_FACTOR`]..=[`MAX_SPEED_FACTOR`];
+/// 非法 / 非正 / NaN → 1.0(不缩放)。
+pub fn clamp_speed(speed: f64) -> f64 {
+    if !speed.is_finite() || speed <= 0.0 {
+        return 1.0;
+    }
+    speed.clamp(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR)
+}
+
 /// 把缩放系数夹进允许区间:上限 [`MAX_SCALE`];非法 / 非正 / NaN → 1.0。
 pub fn clamp_scale(scale: f64) -> f64 {
     if !scale.is_finite() || scale <= 0.0 {
@@ -228,6 +283,20 @@ pub fn requested_scale_from_env() -> Option<f64> {
 /// 抓不住 → 门禁**自己先失败**(而不是绿着跑完)——
 /// 一道抓不住自己要抓的回归的门禁,比没有门禁更坏。
 pub fn catches_known_regression(budget: &PerfBudget, effective_limit_ms: f64) -> bool {
+    if budget.ratio_protected {
+        // 保护由**比值判据**承担(见 `benches/perf.rs::ratio_gate`)——
+        // 绝对阈值在这里只是量级级别的粗网,拿它跟已知回归比没有意义
+        // (阈值要放宽才能容忍慢机器,而放宽了它就抓不住回归了)。
+        // 自检能确认两件事:
+        //  1. 比值上限 < 1.0 —— 比值**能**区分「完全退化成慢变体」;
+        //  2. 标定出来的两个锚点自己就满足比值判据 —— 换机器重量常量时,
+        //     如果新锚点的比值超过上限,门禁自检失败(而不是默默放过)。
+        if MAX_RETURNING_RATIO >= 1.0 {
+            return false;
+        }
+        return returning_ratio(BUILD_INDEX_FIXED_MS, BUILD_INDEX_REGRESSION_MS)
+            <= MAX_RETURNING_RATIO;
+    }
     match budget.regression_ms {
         Some(regression_ms) => effective_limit_ms < regression_ms,
         None => true,
@@ -287,54 +356,113 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 ///
 /// **这是机器相关的数字** —— 2026-11-04 在另一台机器上量到的是 33.3 ms,
 /// 本机量到 24.622 ms(本机快约 1.3×)。换机器就得重量,否则阈值会失效。
+///
+/// ⚠ **2026-11-25(U7)起它多担一个职责**:它同时是**机器速度系数的基准** ——
+/// `speed = 本机对照变体 P25 / 本常量`。所以它量的必须是
+/// **对照变体(`RETURNING` 版 build)的 P25**,而且要和门禁运行时量的
+/// 是**同一个统计量**(P25)、**同一份 fixture**、**同一个 bench 上下文**,
+/// 否则速度系数是拿两个不同的东西相比。
+///
+/// 换机器时要重量的是**这一个**常量(它同时决定阈值标定和速度系数基准)。
 pub const BUILD_INDEX_REGRESSION_MS: f64 = 24.622;
 
 /// 实测(同上,2026-11-16):修复后(upsert + `SELECT rowid`)的 P25。
 ///
-/// 阈值必须落在这个值**之上**(修复后的代码不该被误红)、且落在
-/// [`BUILD_INDEX_REGRESSION_MS`] **之下**(回归版的代码必须被判红)。
+/// **绝对阈值必须落在这个值之上**(修复后的代码不该被误红);
+/// 而「回归版的代码必须被判红」这条**不再由绝对阈值承担**
+/// —— 2026-11-25(U7)起由**比值判据**承担(见 [`returning_ratio_ok`]):
+/// `16.845 / 24.622 = 0.684 ≤ 0.85` ✓,退化成对照变体则 `= 1.0` ✗。
 pub const BUILD_INDEX_FIXED_MS: f64 = 16.845;
+
+/// 生产路径相对对照变体(`RETURNING`)的**比值**上限 —— 机器无关的回归判据。
+///
+/// 实测:2026-11-04 是 22.0/33.3 = 0.66;2026-11-16 是 16.8/24.6 = 0.68。
+/// 上限取 0.85:离实测值有 25% 余量,而「退化成 RETURNING 变体」会给出 1.0 —— 判得红。
+pub const MAX_RETURNING_RATIO: f64 = 0.85;
+
+/// 生产路径相对对照变体(`RETURNING`)的耗时比 —— **机器无关**的判据。
+///
+/// **为什么是比值而不是绝对阈值**:绝对阈值是跟某台机器绑死的数。
+/// 实测记录(同一个 fixture、同一套 bench):
+///
+/// | 阈值 | 开发机基线 | 已知回归(`RETURNING`) | 后果 |
+/// |---|---|---|---|
+/// | 28 ms(2026-11-04 标的) | 22.0 ms | 33.3 ms | **放走回归** —— 门禁绿的,回归过了 |
+/// | 21.0 ms(2026-11-16 改的) | 16.8 ms | 24.6 ms | 抓得住,但 CI 共享 runner 只要比开发机慢 **1.25×** 就误红 |
+///
+/// 比值在两台机器上分别是 **0.66 / 0.68** —— 换机器也成立。
+/// ⇒ 已知回归在任何机器上都会被抓住,且不依赖任何绝对数字。
+pub fn returning_ratio(prod_ms: f64, control_ms: f64) -> f64 {
+    // 测不到(非有限 / 非正)→ 无穷大 ⇒ 判红。「没测到」不算「没超限」。
+    if !prod_ms.is_finite() || !control_ms.is_finite() || control_ms <= 0.0 || prod_ms <= 0.0 {
+        return f64::INFINITY;
+    }
+    prod_ms / control_ms
+}
+
+/// 比值判据:比值超过 [`MAX_RETURNING_RATIO`] → 生产路径可能退化成对照变体了。
+///
+/// 这就是 `build_index` 现在**真正的**回归判据(绝对阈值退成量级级别的粗网)。
+pub fn returning_ratio_ok(prod_ms: f64, control_ms: f64) -> bool {
+    returning_ratio(prod_ms, control_ms) <= MAX_RETURNING_RATIO
+}
 
 /// `build_index` —— 200 题 + 200 问答 重建全索引。
 ///
-/// **2026-11-16 重新标定:28 ms → 21 ms。**
+/// **2026-11-25(U7)重新标定:21 ms → 35 ms,判据从「绝对阈值」换成「比值」。**
 ///
-/// 28 ms 是 2026-11-04 在**另一台机器**上标的(锚点:修复后 22.0 ms / 回归版 33.3 ms)。
-/// 2026-11-16 在本机实测同一 fixture、同一 bench 上下文:
+/// 标定的历史(同一 fixture、同一 bench 上下文):
 ///
-/// | 版本 | P25 |
-/// |---|---|
-/// | 修复后(upsert + `SELECT rowid`) | 16.845 ms |
-/// | 回归版(写回 `RETURNING`) | 24.622 ms |
+/// | 版本 | 2026-11-04(另一台机器) | 2026-11-16(开发机) |
+/// |---|---|---|
+/// | 修复后(upsert + `SELECT rowid`) | 22.0 ms | 16.845 ms |
+/// | 回归版(写回 `RETURNING`) | 33.3 ms | 24.622 ms |
+/// | 当时的阈值 | 28 ms | 21 ms |
 ///
-/// **28 ms 的阈值落在回归版之上** → 注入历史回归后门禁**仍然是绿的**(实测 rc=0,
-/// 见 `docs/reports/R-022-perf-gate-bootstrap.md`)。那个 28 是**机器相关**的绝对数字,
-/// 换台更快的机器它就抓不住自己要抓的回归 —— 又一次「codified 但不可用」。
+/// - **28 ms 落在回归版之上** → 注入历史回归后门禁**仍然是绿的**(实测 rc=0,
+///   见 `docs/reports/R-022-perf-gate-bootstrap.md`)。那个 28 是**机器相关**的
+///   绝对数字,换台更快的机器它就抓不住自己要抓的回归 —— 又一次「codified 但不可用」。
+/// - **21 ms 落在两个实测锚点之间**(修复后余量 25%,回归版超限 15%)—— 抓得住,
+///   但它把 CI 共享 runner 的容忍度从「慢 1.66×」压到了「**慢 1.25×**」,
+///   而**没有人注意到**这件事。
 ///
-/// 21.0 ms 落在两个实测锚点之间:修复后余量 25%,回归版超限 15%。
+/// 现在(2026-11-25):
 ///
-/// ⚠ **残余风险(留待下轮)**:阈值仍是**绝对值**,换机器仍需重量。
-/// 根治办法是让门禁**机器无关**:在同一轮 bench 里同时量「修复版」和「`RETURNING` 版」,
-/// 断言两者有可观的差距(而不是拿阈值跟另一个机器上的常数比)。
-/// 完整数据见 `docs/reports/R-PERF.md` §「门禁能抓住什么、抓不住什么」。
+/// - **绝对阈值 35 ms** —— 只负责抓**量级**级别的劣化(整条共享路径都变慢),
+///   并由**机器速度系数**兜住慢机器(见 [`PerfBudget::effective_on`])。
+/// - **比值判据**(`prod / RETURNING对照 ≤ 0.85`)—— 负责抓「已知回归」,
+///   **机器无关**:两台机器上实测分别是 0.66 / 0.68。
+///
+/// 完整数据见 `docs/reports/R-PERF.md` §「门禁能抓住什么、抓不住什么」
+/// 与 `docs/reports/R-057-perf-gate-machine-relative.md`。
 pub const BUILD_INDEX: PerfBudget = PerfBudget {
     name: "build_index",
-    limit_ms: 21.0,
+    // **35 ms 而不是 21 ms**:绝对阈值已经由「机器速度系数」兜住了慢机器,
+    // 所以这里可以放宽 —— 已知回归由**比值判据**抓(见 `MAX_RETURNING_RATIO`),
+    // 绝对阈值只负责抓**量级**级别的劣化(共享路径整体变慢)。
+    // 2026-11-16 把这里压到 21 ms 时,顺手把 CI 的容忍度从 1.66× 压到了 1.25×
+    // —— 共享 runner 只要比开发机慢 25% 就误红,而没人注意到。
+    limit_ms: 35.0,
     // 已知回归版(`RETURNING` upsert)的实测 P25 —— 门禁要抓的就是它。
-    // 生效阈值必须低于它(门禁每跑一次都自检这一条)。
+    // 抓它靠**比值判据**,不再靠「阈值 < 这个数」(阈值现在是 35 ms > 24.622 ms)。
     regression_ms: Some(BUILD_INDEX_REGRESSION_MS),
+    // 保护由**比值判据**承担 ⇒ 门禁自检不再拿绝对阈值跟已知回归比
+    // (见 `catches_known_regression`)。
+    ratio_protected: true,
 };
 /// `search_fts` —— 单 CJK 关键词 bm25。
 pub const SEARCH_FTS: PerfBudget = PerfBudget {
     name: "search_fts",
     limit_ms: 2.5,
     regression_ms: None,
+    ratio_protected: false,
 };
 /// `search_like` —— LIKE 兜底路径(全表 `LIKE '%needle%'` 扫描)。
 pub const SEARCH_LIKE: PerfBudget = PerfBudget {
     name: "search_like",
     limit_ms: 3.0,
     regression_ms: None,
+    ratio_protected: false,
 };
 /// `search_cards_fts` —— card 表 FTS5。
 ///
@@ -344,6 +472,7 @@ pub const SEARCH_CARDS_FTS: PerfBudget = PerfBudget {
     name: "search_cards_fts",
     limit_ms: 2.5,
     regression_ms: None,
+    ratio_protected: false,
 };
 /// `load_json_banks` —— JsonBanksSource parse + split。
 ///
@@ -356,12 +485,14 @@ pub const LOAD_JSON_BANKS: PerfBudget = PerfBudget {
     name: "load_json_banks",
     limit_ms: 2.5,
     regression_ms: None,
+    ratio_protected: false,
 };
 /// `load_crawl_cards` —— CrawlCardsSource parse + split。
 pub const LOAD_CRAWL_CARDS: PerfBudget = PerfBudget {
     name: "load_crawl_cards",
     limit_ms: 1.2,
     regression_ms: None,
+    ratio_protected: false,
 };
 
 /// 全部预算(供自检 / 文档生成用)。
@@ -385,6 +516,7 @@ mod tests {
             name: "demo",
             limit_ms: 10.0,
             regression_ms: None,
+            ratio_protected: false,
         };
         assert!(check(&b, 9.999).is_ok());
         // 恰好等于上限不算超限(门禁判「超过」,不是「达到」)。
@@ -398,6 +530,7 @@ mod tests {
             name: "demo",
             limit_ms: 10.0,
             regression_ms: None,
+            ratio_protected: false,
         };
         let err = check(&b, 10.001).unwrap_err();
         assert_eq!(err.name, "demo");
@@ -415,6 +548,7 @@ mod tests {
             name: "demo",
             limit_ms: 1.0,
             regression_ms: None,
+            ratio_protected: false,
         };
         let panicked = std::panic::catch_unwind(|| assert_within(&b, 2.0));
         assert!(panicked.is_err(), "超限必须 panic");
@@ -457,6 +591,7 @@ mod tests {
             name: "demo",
             limit_ms: 10.0,
             regression_ms: None,
+            ratio_protected: false,
         };
         let s = b.scaled(2.0);
         assert_eq!(s.name, "demo");
@@ -537,45 +672,56 @@ mod tests {
         assert!((0.0..1.0).contains(&GATE_QUANTILE));
     }
 
-    /// 门禁必须能抓住那类回归(实测数据,见 R-PERF.md / R-022)。
+    /// 门禁必须能抓住那类回归(实测数据,见 R-PERF.md / R-022 / R-057)。
     ///
     /// 同一台机器、同一 fixture、同一 bench 上下文:
     /// 修复后 P25 = [`BUILD_INDEX_FIXED_MS`],回归版(`RETURNING`)P25 = [`BUILD_INDEX_REGRESSION_MS`]。
-    /// 阈值必须落在两者之间 —— 修好的代码过,回归的代码红。
+    ///
+    /// **2026-11-25(U7)起判据是「比值」不是「绝对阈值」**:
+    /// 修复后 / 回归版的比值必须 ≤ [`MAX_RETURNING_RATIO`];
+    /// 退化成回归版(比值 = 1.0)必须判红。绝对阈值(35 ms)只管量级级别的粗网。
     #[test]
-    fn build_index_threshold_separates_fixed_from_regressed() {
+    fn build_index_ratio_separates_fixed_from_regressed() {
         let fixed_p25 = BUILD_INDEX_FIXED_MS;
         let regressed_p25 = BUILD_INDEX_REGRESSION_MS;
         assert!(
-            check(&BUILD_INDEX, fixed_p25).is_ok(),
-            "修复后的代码不该被误红"
+            returning_ratio_ok(fixed_p25, regressed_p25),
+            "修复后的代码不该被判红(比值 {:.3} > 上限 {MAX_RETURNING_RATIO})",
+            returning_ratio(fixed_p25, regressed_p25)
         );
+        // 退化成对照变体 → 比值 = 1.0 → 必须判红。
         assert!(
-            check(&BUILD_INDEX, regressed_p25).is_err(),
+            !returning_ratio_ok(regressed_p25, regressed_p25),
             "回归版的代码必须被判红 —— 否则这道门禁又是个摆设"
+        );
+        // 绝对阈值这条腿:修好的代码不该被它误红。
+        assert!(
+            check(&BUILD_INDEX, fixed_p25).is_ok(),
+            "修复后的代码不该被绝对阈值误红"
         );
     }
 
-    /// 2026-11-13 审计 T2:**CI 的缩放系数不能把门禁废掉**。
+    /// 2026-11-13 审计 T2 的**新形态**(2026-11-25 U7 更新):
+    /// **CI 的缩放系数既不能废掉绝对阈值,也不能影响比值判据。**
     ///
-    /// CI 上曾经设 `EXAM_PERF_BUDGET_SCALE=3` —— 28 ms 的 `build_index`
-    /// 阈值变成 84 ms。而这道门禁要抓的回归(`RETURNING` upsert,
-    /// R-PERF.md 实测 P25 = 33.3 ms)**会被放过去** —— 假绿灯。
-    ///
-    /// 这条测试用**构造数据**(不依赖真实计时)断言:CI 配置下的生效阈值
-    /// 仍然判红。
+    /// - 绝对阈值这条腿:环境缩放被 [`MAX_SCALE`] = 1.0 夹住 —— 只许收紧,不许放宽
+    ///   (CI 上曾经设 `EXAM_PERF_BUDGET_SCALE=3`,把 28 ms 的阈值变成 84 ms,
+    ///   已知回归 33.3 ms **被放过去** —— 假绿灯)。
+    /// - 比值这条腿:判据**根本没有缩放参数** —— 它比的是同一轮、同机、同 fixture
+    ///   的两个变体,任何环境变量都动不了它。
     #[test]
     fn ci_scale_cannot_mask_the_returning_regression() {
         let regressed_p25 = BUILD_INDEX_REGRESSION_MS; // 回归版(`RETURNING`)实测 P25
+                                                       // 腿一:绝对阈值没被环境变量放大。
         let ci_budget = BUILD_INDEX.effective(3.0);
         assert!(
-            ci_budget.limit_ms < regressed_p25,
-            "CI 的缩放把阈值变成 {} ms,已经盖过已知回归的 {regressed_p25} ms —— \
-             这道门禁在 CI 上抓不住它要抓的回归了",
+            ci_budget.limit_ms <= BUILD_INDEX.limit_ms,
+            "CI 的缩放把阈值放大到了 {} ms",
             ci_budget.limit_ms
         );
+        // 腿二:比值判据与缩放无关 —— 退化成对照变体时比值 = 1.0,判红。
         assert!(
-            check(&ci_budget, regressed_p25).is_err(),
+            !returning_ratio_ok(regressed_p25, regressed_p25),
             "CI 配置下,已知回归必须被判红"
         );
     }
@@ -617,9 +763,12 @@ mod tests {
         assert_eq!(requested_scale_from_env(), None);
     }
 
-    /// 阈值必须落在两个**实测锚点**之间 —— 换机器重量时,这条会挡住"只改一边"。
+    /// 阈值与锚点的关系 —— 换机器重量时,这条会挡住"只改一边"。
+    ///
+    /// **2026-11-25(U7)起**:绝对阈值只要求**高于修复后的实测值**
+    /// (修好的代码不被误红);「回归版必须判红」由**比值判据**承担。
     #[test]
-    fn build_index_budget_sits_between_the_two_measured_anchors() {
+    fn build_index_budget_sits_above_the_fixed_anchor_and_the_ratio_holds() {
         // 绑到局部变量 —— 直接比常量会被 clippy 当成「常量断言」。
         let limit = BUILD_INDEX.limit_ms;
         let fixed = BUILD_INDEX_FIXED_MS;
@@ -631,27 +780,35 @@ mod tests {
             fixed
         );
         assert!(
-            limit < regressed,
-            "阈值 {} ms 必须低于回归版的实测 P25 {} ms —— 否则门禁抓不住它要抓的回归",
-            limit,
-            regressed
+            returning_ratio_ok(fixed, regressed),
+            "锚点的比值 {:.3} 超过上限 {MAX_RETURNING_RATIO} —— 比值判据抓不住已知回归",
+            returning_ratio(fixed, regressed)
         );
     }
 
-    /// 门禁自检:生效阈值抓不住已知回归 → 门禁自己先失败。
+    /// 门禁自检:抓不住已知回归 → 门禁自己先失败。
+    ///
+    /// **2026-11-25(U7)**:两种保护方式,两种自检:
+    /// - 比值保护(`build_index`):自检「比值上限 < 1.0」+「标定锚点自己满足比值判据」。
+    /// - 阈值保护(其余):生效阈值必须低于已知回归的实测值。
     #[test]
     fn a_threshold_that_cannot_catch_the_known_regression_is_rejected() {
-        // 标定好的阈值:21 ms < 24.622 ms → 抓得住 ✓
+        // 比值保护:绝对阈值不再承担「抓回归」,自检看比值。
         assert!(catches_known_regression(
             &BUILD_INDEX,
             BUILD_INDEX.effective_limit_ms(1.0)
         ));
-        // CI 曾经的 ×3 阈值:63 ms > 24.622 ms → 抓不住 ✗
-        assert!(!catches_known_regression(&BUILD_INDEX, 84.0));
-        assert!(!catches_known_regression(
-            &BUILD_INDEX,
-            BUILD_INDEX_REGRESSION_MS
+        // 阈值保护:生效阈值必须 < 已知回归。
+        // 造一个「阈值 2.5 ms / 已知回归 5.0 ms」的预算:2.5 < 5.0 → 抓得住 ✓
+        let mut guarded = SEARCH_FTS;
+        guarded.regression_ms = Some(5.0);
+        assert!(catches_known_regression(
+            &guarded,
+            guarded.effective_limit_ms(1.0)
         ));
+        // 阈值被抬到 5.0 ms(= 已知回归)→ 抓不住 ✗
+        assert!(!catches_known_regression(&guarded, 5.0));
+        assert!(!catches_known_regression(&guarded, 84.0));
         // 没有已知回归参照的预算 → 无从判红,自检放行。
         assert!(catches_known_regression(
             &SEARCH_FTS,
@@ -660,12 +817,35 @@ mod tests {
     }
 
     /// 每个有已知回归参照的预算,任何缩放下的生效阈值都必须抓得住那个回归。
+    ///
+    /// **2026-11-25(U7)**:比值保护的预算(`build_index`)不再由阈值承担这条 ——
+    /// 它由**比值判据**承担,这里分开断言。
     #[test]
     fn every_effective_threshold_catches_its_known_regression() {
         for b in ALL_BUDGETS {
             let Some(regression_ms) = b.regression_ms else {
                 continue;
             };
+            if b.ratio_protected {
+                // 比值保护:阈值这条腿只保证「修好的代码不被误红」,
+                // 抓回归靠比值 —— 两头都断言。
+                assert!(
+                    check(b, BUILD_INDEX_FIXED_MS).is_ok(),
+                    "{} 的绝对阈值把修好的代码判红了",
+                    b.name
+                );
+                assert!(
+                    returning_ratio_ok(BUILD_INDEX_FIXED_MS, regression_ms),
+                    "{} 的锚点比值超过上限 —— 比值判据抓不住已知回归",
+                    b.name
+                );
+                assert!(
+                    !returning_ratio_ok(regression_ms, regression_ms),
+                    "{} 退化成对照变体时比值判据必须判红",
+                    b.name
+                );
+                continue;
+            }
             for scale in [0.001, 0.5, 1.0, 3.0, 1000.0] {
                 let effective = b.effective_limit_ms(scale);
                 assert!(
@@ -676,6 +856,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **判据必须能变红** —— 「codified」不等于「有效」(2026-11-25 新增)。
+    ///
+    /// 2026-11-13 审计 T2 的教训:「门禁写了但抓不住东西」= 假门禁。
+    /// 比值判据的「红」由**生产路径退化成对照变体**触发。
+    /// 这条测试用**构造数据**证明判据会红;实跑的「红」见
+    /// `docs/reports/R-057-perf-gate-machine-relative.md`。
+    #[test]
+    fn the_ratio_criterion_goes_red_when_production_degenerates() {
+        // 退化成对照变体:prod 和 control 一样快 → 比值 1.0 → 判红。
+        assert_eq!(returning_ratio(24.622, 24.622), 1.0);
+        assert!(!returning_ratio_ok(24.622, 24.622));
+        // 正常状态(实测锚点):比值 0.684 → 判绿。
+        assert!(returning_ratio_ok(
+            BUILD_INDEX_FIXED_MS,
+            BUILD_INDEX_REGRESSION_MS
+        ));
+        // 「测不到」不能当「没超限」。
+        assert!(!returning_ratio_ok(0.0, 24.622));
+        assert!(!returning_ratio_ok(16.845, 0.0));
+        assert!(!returning_ratio_ok(f64::NAN, 24.622));
+    }
+
+    /// 速度系数**只**补偿硬件快慢 —— 环境缩放**单独**用时永远不放大阈值。
+    #[test]
+    fn speed_factor_scales_the_threshold_but_stays_inside_its_cap() {
+        let b = BUILD_INDEX;
+        assert_eq!(b.effective_limit_ms_on(1.0, 1.0), b.limit_ms);
+        // 慢机器 → 阈值放宽(共享 runner 不误红)。
+        assert!(b.effective_limit_ms_on(1.0, 2.0) > b.limit_ms);
+        // 快机器 → 阈值收紧(更严)。
+        assert!(b.effective_limit_ms_on(1.0, 0.5) < b.limit_ms);
+        // 上限:再慢也不超过 4 倍(给回归留门)。
+        assert_eq!(
+            b.effective_limit_ms_on(1.0, 1000.0),
+            b.limit_ms * MAX_SPEED_FACTOR
+        );
+        // 环境缩放**单独**用时永远不放大阈值(2026-11-13 审计 T2 的老规矩)。
+        for scale in [1.5_f64, 3.0, 10.0, 1000.0] {
+            for budget in ALL_BUDGETS {
+                assert!(
+                    budget.effective_limit_ms_on(scale, 1.0) <= budget.limit_ms,
+                    "{} 的阈值被环境缩放系数 {scale} 放大到了 {} ms",
+                    budget.name,
+                    budget.effective_limit_ms_on(scale, 1.0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_speed_caps_at_max_and_rejects_garbage() {
+        assert_eq!(clamp_speed(1.0), 1.0);
+        assert_eq!(clamp_speed(1000.0), MAX_SPEED_FACTOR);
+        assert_eq!(clamp_speed(0.001), MIN_SPEED_FACTOR);
+        // 非法值退回 1.0(不缩放)—— 测速器坏了不该让门禁失效。
+        assert_eq!(clamp_speed(0.0), 1.0);
+        assert_eq!(clamp_speed(-1.0), 1.0);
+        assert_eq!(clamp_speed(f64::NAN), 1.0);
+        assert_eq!(clamp_speed(f64::INFINITY), 1.0);
     }
 
     /// `run_op` 把 panic 变成**可判定的错误** —— 「没测到」不能当「测过了」。

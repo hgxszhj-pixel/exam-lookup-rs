@@ -60,15 +60,20 @@ perf                 fastest       │ slowest       │ median        │ mean 
 
 | 指标 | 判定统计量 | 2026-11-04 实测 P25 | 容忍上限 | 代码常量 |
 |------|---------|------------------|---------|---------|
-| `build_index` | P25 | 16.845 ms(2026-11-16 本机;2026-11-04 是 17.5~22.0 ms) | ≤ 21 ms | `BUILD_INDEX` |
+| `build_index` | P25 | 16.845 ms(2026-11-16 本机;2026-11-04 是 17.5~22.0 ms) | ≤ 35 ms(粗网)+ **比值 ≤ 0.85** | `BUILD_INDEX` |
 | `search_fts` | P25 | ~1.13 ms | ≤ 2.5 ms | `SEARCH_FTS` |
 | `search_like` | P25 | ~0.90 ms | ≤ 3.0 ms | `SEARCH_LIKE` |
 | `search_cards_fts` | P25 | ~1.02 ms | ≤ 2.5 ms | `SEARCH_CARDS_FTS`(2026-11-04 补,此前有 bench 无阈值) |
 | `load_json_banks` | P25 | 0.77 ~ 1.76 ms | ≤ 2.5 ms | `LOAD_JSON_BANKS` |
 | `load_crawl_cards` | P25 | ~0.50 ms | ≤ 1.2 ms | `LOAD_CRAWL_CARDS` |
 
-> 上表「实测 P25」是**本机**观测带。绝对耗时硬件相关,CI runner 上用
-> `EXAM_PERF_BUDGET_SCALE` 统一放宽(见下)。
+> 上表「实测 P25」是**本机**观测带。绝对耗时硬件相关 ⇒
+> **2026-11-25(U7)起,绝对阈值统一乘上「机器速度系数」**
+> (同一轮里用对照变体量出这台机器比开发机慢多少倍,夹在 [0.5, 4.0])。
+> `EXAM_PERF_BUDGET_SCALE` **不能**用来放宽阈值(它被 `MAX_SCALE`=1.0 夹住,
+> 只许收紧)—— 放宽就等于把门禁抓不住的那一档放过去。
+> `build_index` 抓「已知回归」靠的是**比值判据**(机器无关),不是绝对阈值 ——
+> 见 `docs/reports/R-057-perf-gate-machine-relative.md`。
 
 ## 判定统计量:为什么是 P25 而不是中位数(2026-11-04 实测)
 
@@ -108,9 +113,14 @@ perf                 fastest       │ slowest       │ median        │ mean 
    (命中数、`match_kind`、fixture 没变形),不对就记失败。
 4. **阈值要有「能抓住 / 不误伤」两边的实测证据**:每个阈值配一条单元测试,
    一边喂「修复后的实测值」断言判绿、一边喂「回归版的实测值」断言判红
-   (见 `build_index_threshold_separates_fixed_from_regressed`、
+   (见 `build_index_ratio_separates_fixed_from_regressed`、
    `load_json_banks_threshold_survives_contention`)。没有对面证据的阈值
    只是拍脑袋的数字。
+5. **判据必须量的是「真的生产路径」**:2026-11-25(U7)实测踩过 ——
+   比值门禁最初把「生产路径」写死成 `RowidStrategy::Lookup`,于是把生产代码
+   改成 `RETURNING` 之后**门禁仍然是绿的**(它量的是个硬编码常量)。
+   修法:「生产路径」走真的 `rebuild()`;对照变体才显式指定策略。
+   `scripts/perf_gate_red_test.sh` 把这一步固化成可重复执行的检查。
 
 ### 门禁能抓住什么、抓不住什么
 
@@ -118,17 +128,25 @@ perf                 fastest       │ slowest       │ median        │ mean 
 |---|---|
 | ✅ 能抓住 | ≥1.3~1.4× 的**代码级**回归(换了实现、换了 SQL、换了 schema) |
 | ✅ 能抓住 | bench fixture 变形 / bench 测错路径(自证断言会红) |
+| ✅ 能抓住 | **已知的 `RETURNING` 回归**(比值判据,机器无关 —— 见 R-057) |
 | ❌ 抓不住 | 5% 级的性能漂移(阈值余量本来就比这大) |
 | ❌ 抓不住 | 批与批之间的机器负载漂移(任何统计量都挡不住) |
-| ❌ 抓不住 | 换硬件后的绝对差异(CI 上用 `EXAM_PERF_BUDGET_SCALE` 归一) |
+| ⚠ 部分 | 换硬件后的绝对差异 —— 由**机器速度系数**兜住(夹在 [0.5, 4.0]),但那五项没有比值判据,硬件慢慢相关的回归可能一起被放宽掉(R-057 §6 残余风险) |
 
 ### `EXAM_PERF_BUDGET_SCALE`
 
-共享 runner 比开发机慢 2~3 倍,阈值需要一个统一的缩放因子:
-
-```bash
-EXAM_PERF_BUDGET_SCALE=3 cargo bench --bench perf   # 上限 ×3
-```
+> ⚠ **2026-11-25 更新:这个旋钮**只能往 1 以下调**。**
+> 它被 `perf_budget::MAX_SCALE`(= 1.0)夹住 —— 阈值只许收紧,不许放宽。
+> 原因:2026-11-13 审计 T2 实测过 `SCALE=3` 是一道**假绿灯**
+> (28 ms → 84 ms,已知回归 33.3 ms 被放过去)。
+>
+> **共享 runner 慢怎么办?** 不要再调这个旋钮 —— 2026-11-25(U7)起由
+> **机器速度系数**自动处理(同一轮里量出这台机器比开发机慢多少倍,
+> 绝对阈值 × 这个系数)。要更严就往 1 以下调:
+>
+> ```bash
+> EXAM_PERF_BUDGET_SCALE=0.5 cargo bench --bench perf   # 上限 ×0.5(更严)
+> ```
 
 非法 / 非正 / NaN / inf 一律退回 `1.0`(缩放坏了不该让门禁失效)。
 
@@ -200,6 +218,14 @@ INSERT INTO q(...) VALUES (...) ON CONFLICT(src, id) DO UPDATE SET ... RETURNING
 > (同一轮 bench 里同时量「修复版」和「`RETURNING` 版」,断言两者有可观差距)。
 中间的 24 ms 也试过(按空闲批的 17.5 ms 留 37% 余量),但那只对空闲批成立:
 繁忙批的实测 P25 就是 22.0 ms,24 ms 只剩 9% 余量,机器再忙一点就误红。
+>
+> **2026-11-25(U7)已根治** —— 上面那句「残余风险」的后半截作废。
+> 原因与红/绿双向实测证据见 `docs/reports/R-057-perf-gate-machine-relative.md`:
+> - 门禁现在**同一轮里同时量两个变体**(生产路径 vs `RETURNING` 对照变体),
+>   按**比值**判红(实测 0.66 / 0.68,换机器也成立)⇒ **机器无关**;
+> - 绝对阈值退成量级级别的粗网(21 ms → 35 ms),并由**机器速度系数**兜住慢机器
+>   ⇒ 共享 runner 不再因为「慢 25%」而误红 —— 2026-11-16 那次改阈值时
+>   顺手把 CI 的容忍度从 1.66× 砍到了 1.25×,而没人注意到。
 
 `load_json_banks` 同理重标定 **1.5 → 2.5 ms**:纯 serde_json 解析在繁忙时
 P25 会漂到 1.76 ms,1.5 ms 的上限落在波动带中间 → 门禁会**误红**。

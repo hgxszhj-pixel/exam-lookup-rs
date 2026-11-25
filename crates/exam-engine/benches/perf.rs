@@ -49,21 +49,22 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::Instant;
 
 use divan::Bencher;
 use exam_engine::perf_budget::{
-    catches_known_regression, check, median, percentile, requested_scale_from_env, run_op,
-    scale_from_env, PerfBudget, BUILD_INDEX, GATE_QUANTILE, LOAD_CRAWL_CARDS, LOAD_JSON_BANKS,
-    SEARCH_CARDS_FTS, SEARCH_FTS, SEARCH_LIKE,
+    catches_known_regression, check, clamp_speed, median, percentile, requested_scale_from_env,
+    returning_ratio, returning_ratio_ok, run_op, scale_from_env, PerfBudget, BUILD_INDEX,
+    BUILD_INDEX_REGRESSION_MS, GATE_QUANTILE, LOAD_CRAWL_CARDS, LOAD_JSON_BANKS,
+    MAX_RETURNING_RATIO, SEARCH_CARDS_FTS, SEARCH_FTS, SEARCH_LIKE,
 };
 use exam_engine::source::crawl_cards::CrawlCardsSource;
 use exam_engine::source::json_banks::JsonBanksSource;
 use exam_engine::source::LoadResult;
 use exam_engine::{
-    open_readonly, search, search_cards, BuildStats, CardHit, IndexBuilder, MatchKind, SearchHit,
-    SearchQuery, Source,
+    open_readonly, search, search_cards, BuildStats, CardHit, IndexBuilder, MatchKind,
+    RowidStrategy, SearchHit, SearchQuery, Source,
 };
 use tempfile::TempDir;
 
@@ -166,6 +167,13 @@ fn op_build_index(fx: &Fixture) -> BuildStats {
     builder.rebuild(fx.root).unwrap()
 }
 
+/// 同上,但指定**怎么取 rowid** —— `Returning` 是已知回归版(慢 ~1.5 倍),
+/// 只给比值门禁当对照用(见 `ratio_gate`)。
+fn op_build_index_with(fx: &Fixture, strategy: RowidStrategy) -> BuildStats {
+    let mut builder = IndexBuilder::open(fx.db_path).unwrap();
+    builder.rebuild_with(fx.root, strategy).unwrap()
+}
+
 /// `Connection` 是 `!Send`,不能跨 divan 的线程边界捕获 → 每次调用现开一条。
 /// 开销 ~5 µs,相对查询本身(~1.5 ms)可忽略。
 fn op_search(fx: &Fixture, q: &SearchQuery) -> Vec<SearchHit> {
@@ -198,6 +206,13 @@ fn op_load_crawl_cards(root: &Path) -> Vec<LoadResult> {
 /// 门禁不把退出码外包给第三方库:panic 一律经 `perf_budget::run_op` 变成
 /// 一次明确的失败,这里只记标志位,由 `main` 统一决定退出码。
 static GATE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// 这台机器比开发机慢多少倍(1.0 = 与开发机同速)。
+///
+/// 由对照变体(`RETURNING` 版 build)量出来 —— 它做的事与生产路径完全一样,
+/// 只是慢一点。所有绝对阈值都乘上这个系数 ⇒ 慢机器不误红、快机器更严。
+/// (`AtomicF64` 还没进 stable,所以用 `OnceLock<f64>` —— 它只被写一次。)
+static SPEED: OnceLock<f64> = OnceLock::new();
 
 /// 已经报过的失败(同一句话只打一次)。
 ///
@@ -282,7 +297,14 @@ fn scale_note(scale: f64) -> String {
 /// `m` 是 `None` = 没测到(op panic)—— 已经在 `measure_ms` 里记过失败了。
 fn gate(budget: &PerfBudget, m: Option<Measurement>) {
     let scale = scale_from_env();
-    let effective = budget.effective(scale);
+    // 机器速度系数:这台机器比开发机慢多少倍(对照变体量出来的)。
+    // 绝对阈值 × 这个系数 ⇒ 慢机器不误红、快机器更严。
+    //
+    // ⚠ **不能写成 `effective(scale * speed)`**:那会被 `clamp_scale`(上限 1.0)
+    // 把 `speed > 1` 的部分整个夹掉 —— 恰好把「慢机器」这个唯一需要放宽的场景
+    // 悄悄作废(2026-11-25 U7 实测发现的坑)。
+    let speed = SPEED.get().copied().unwrap_or(1.0);
+    let effective = budget.effective_on(scale, speed);
 
     // **门禁自检**:生效阈值还抓得住「已知回归版」吗?
     // 抓不住 → 门禁自己先失败(而不是绿着跑完)——
@@ -305,7 +327,7 @@ fn gate(budget: &PerfBudget, m: Option<Measurement>) {
 
     match check(&effective, m.p25) {
         Ok(()) => println!(
-            "  ✓ perf gate {:<18} p25 {:>8.3} ms (median {:>8.3} / min {:>7.3} / max {:>8.3}) ≤ {:>8.3} ms ({})",
+            "  ✓ perf gate {:<18} p25 {:>8.3} ms (median {:>8.3} / min {:>7.3} / max {:>8.3}) ≤ {:>8.3} ms ({}, 机器速度系数 {speed:.2}×)",
             effective.name, m.p25, m.median, m.min, m.max, effective.limit_ms, scale_note(scale)
         ),
         Err(e) => {
@@ -547,7 +569,109 @@ fn load_crawl_cards(bencher: Bencher) {
     }
 }
 
+/// 一次 op 的耗时(ms)—— panic → `None`。
+///
+/// **「测不到」不等于「没超限」**:panic 经 `run_op` 变成一次明确的失败
+/// (理由见 `GATE_FAILED`)。
+fn time_op_ms<T>(op: impl FnOnce() -> T) -> Option<f64> {
+    let t0 = Instant::now();
+    match run_op(op) {
+        Ok(v) => {
+            divan::black_box(v);
+            Some(t0.elapsed().as_secs_f64() * 1000.0)
+        }
+        Err(e) => {
+            fail(format!("比值门禁:op panic:{e}"));
+            None
+        }
+    }
+}
+
+/// **比值门禁**(机器无关)—— 抓「已知回归版」。
+///
+/// 同一轮、同一台机器、同一个 fixture,量两个变体:
+/// 生产路径(upsert + 主键 SELECT 查 rowid)与已知回归版(upsert 写回 `RETURNING rowid`)。
+///
+/// **为什么必须是比值**:绝对阈值是机器相关的数。实测记录:
+/// 2026-11-04 标的 28 ms 会**放走** 24.6 ms 的回归(门禁绿的);
+/// 2026-11-16 压到 21 ms 后,CI 共享 runner 只要比开发机慢 1.25× 就误红。
+/// 比值在两台机器上分别是 0.66 / 0.68 —— **换机器也成立**。
+fn ratio_gate() {
+    let outcome = run_op(|| {
+        let fx = Fixture::new();
+        // 预热(不计入统计)—— 两个变体都要预热(SQLite 的 page cache 是热的)。
+        for _ in 0..GATE_WARMUP {
+            let _ = time_op_ms(|| op_build_index_with(&fx, RowidStrategy::Lookup));
+            let _ = time_op_ms(|| op_build_index_with(&fx, RowidStrategy::Returning));
+        }
+
+        // **交错采样**:每一对紧挨着量。
+        // 顺序采样(先把 prod 全部量完再量 control)会把「机器负载在这几秒里变了」
+        // 记到比值头上 —— 实测这台机器 load average 常年 3~4,邻居一忙整批都慢。
+        // 交错之后,负载漂移对两个变体的影响几乎相同,在比值里被约掉。
+        //
+        // ⚠ **「生产路径」必须走真的 `rebuild()`**(`op_build_index`),**不能**在这里
+        // 写死 `RowidStrategy::Lookup`:
+        // 2026-11-25 实测踩过这个坑 —— 写死之后,即使把生产路径改成 `Returning`,
+        // 门禁**仍然是绿的**(它量的是一个硬编码常量,不是生产代码)。
+        // 一道量错对象的门禁比没有门禁更坏(2026-11-13 审计 T2 的同一类错)。
+        let mut prod_samples = Vec::with_capacity(GATE_SAMPLES);
+        let mut ctrl_samples = Vec::with_capacity(GATE_SAMPLES);
+        for _ in 0..GATE_SAMPLES {
+            prod_samples.push(time_op_ms(|| op_build_index(&fx)));
+            ctrl_samples.push(time_op_ms(|| {
+                op_build_index_with(&fx, RowidStrategy::Returning)
+            }));
+        }
+        if prod_samples.iter().any(Option::is_none) || ctrl_samples.iter().any(Option::is_none) {
+            // 测不到 —— time_op_ms 已经记过失败了(测不到 ≠ 没超限)。
+            return Ok::<(), String>(());
+        }
+        let prod: Vec<f64> = prod_samples.into_iter().flatten().collect();
+        let ctrl: Vec<f64> = ctrl_samples.into_iter().flatten().collect();
+
+        // 用 **P25**(不是中位):与门禁其余部分同一个统计量,
+        // 也是历史锚点(16.845 / 24.622)用的那个 —— 拿不同的统计量比,
+        // 会得出一个跟标定值对不上的比值。
+        let prod_p25 = percentile(&prod, GATE_QUANTILE).expect("样本非空");
+        let ctrl_p25 = percentile(&ctrl, GATE_QUANTILE).expect("样本非空");
+
+        // 机器速度系数:对照变体当「测速器」——
+        // 它做的事与生产路径完全一样,只是慢一点。
+        // 基准是开发机上同一个量的实测值(`BUILD_INDEX_REGRESSION_MS`)。
+        let speed = clamp_speed(ctrl_p25 / BUILD_INDEX_REGRESSION_MS);
+        let _ = SPEED.set(speed);
+
+        // 比值判据(机器无关):生产路径必须显著快于 RETURNING 对照变体。
+        if !returning_ratio_ok(prod_p25, ctrl_p25) {
+            fail(format!(
+                "build_index 比值门禁:生产路径 P25 {:.3} ms / RETURNING 对照 P25 {:.3} ms = {:.3} 超过上限 {MAX_RETURNING_RATIO:.2} —— \
+                 代码可能退化成 RETURNING 慢变体了",
+                prod_p25,
+                ctrl_p25,
+                returning_ratio(prod_p25, ctrl_p25)
+            ));
+            return Ok(());
+        }
+        println!(
+            "  ✓ perf gate build_index 比值   prod P25 {:.3} ms / returning P25 {:.3} ms = {:.3} ≤ {:.2}  (机器速度系数 {speed:.2}×)",
+            prod_p25,
+            ctrl_p25,
+            returning_ratio(prod_p25, ctrl_p25),
+            MAX_RETURNING_RATIO
+        );
+
+        Ok::<(), String>(())
+    });
+    if let Err(e) = outcome {
+        fail(format!("比值门禁 panic:{e}"));
+    }
+}
+
 fn main() {
+    // ① 比值门禁 + 机器速度系数 —— 必须在 divan 的 bench 之前跑:
+    //    bench 里的绝对阈值要用速度系数换算。
+    ratio_gate();
     // `divan::main()` 外面再兜一层 `catch_unwind`:divan 0.1.21 会
     // `catch_unwind` 掉 bench 里的 panic 并把 `Err` 直接 drop(见文件头
     // 「2026-11-13 审计 T2」第 2 条)。**不把「退出码非 0」外包给

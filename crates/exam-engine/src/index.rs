@@ -32,6 +32,30 @@ use crate::source::{all_sources, LoadIssue, LoadResult};
 /// 而 questions 表并不存在,纯按版本号就会漏建」)。
 const SCHEMA_VERSION: i32 = 5;
 
+/// 新写入的行,**怎么把它的 rowid 取回来**。
+///
+/// 两种做法产出的结果**完全一样**,只有速度不同:
+///
+/// | 策略 | 做法 | 实测(400 行 fixture) |
+/// |---|---|---|
+/// | [`RowidStrategy::Lookup`](Self::Lookup)(默认,生产用) | upsert 之后用主键索引 `SELECT rowid` 查回来(PK = `(src, id)` → 走 `sqlite_autoindex_q_1`) | 22.0 ms |
+/// | [`RowidStrategy::Returning`](Self::Returning)(历史实现) | upsert 语句自己带 `RETURNING rowid` | 33.3 ms(慢 1.5 倍) |
+///
+/// **为什么生产路径不用 `RETURNING`**:它让 SQLite 每行多走一条「物化输出行」的路,
+/// 贵的是 `RETURNING` 本身,不是 upsert(去掉 `RETURNING` 后 upsert 几乎免费)。
+///
+/// **为什么这个开关还在**:perf 门禁要能在**同一轮、同机**上量这两个变体,
+/// 用**比值**判红 —— 绝对阈值是机器相关的数,换台机器就会放走回归(见 R-PERF / R-022)。
+/// 这个变体**只给 bench 用**,生产路径永远是 `Lookup`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RowidStrategy {
+    /// upsert 之后用主键索引 SELECT 查回 rowid(默认;生产路径)。
+    #[default]
+    Lookup,
+    /// upsert 语句写回 `RETURNING rowid`(历史实现;慢 ~1.5 倍)。**只给 bench 用**。
+    Returning,
+}
+
 /// `q` 表 —— 主键 `(src, id)`。
 ///
 /// **为什么是复合主键**:`id` 在跨 bank 时会重复(实测真实数据 1768 题里 129 个 id 撞车,
@@ -280,7 +304,20 @@ impl IndexBuilder {
     /// Step 1.1 (2026-10-12): instrument rebuild + emit single info log on completion
     /// (entry span emit is enough; outcome logged at the bottom of the fn).
     #[tracing::instrument(skip_all, fields(data_root = %data_root.display()))]
+    /// 全量重建索引(生产路径:rowid 用主键索引查回来)。
     pub fn rebuild(&mut self, data_root: &Path) -> Result<BuildStats> {
+        self.rebuild_with(data_root, RowidStrategy::Lookup)
+    }
+
+    /// 全量重建索引,并指定**怎么取 rowid**。
+    ///
+    /// `RowidStrategy::Returning` 是 2026-11-04 之前的实现(慢 ~1.5 倍),
+    /// 现在只给 perf 门禁当**对照**用 —— 见 [`RowidStrategy`]。
+    pub fn rebuild_with(
+        &mut self,
+        data_root: &Path,
+        strategy: RowidStrategy,
+    ) -> Result<BuildStats> {
         self.init_schema()?;
         let tx = self
             .conn
@@ -288,7 +325,7 @@ impl IndexBuilder {
             .map_err(|e| EngineError::from_source("begin rebuild tx", e))?;
         // 破坏段 + 填充段共用一个事务:任何一步失败 → 整体回滚 → 旧索引原样保留。
         truncate_in_tx(&tx)?;
-        let stats = populate_in_tx(&tx, data_root)?;
+        let stats = populate_in_tx(&tx, data_root, strategy)?;
         upsert_meta(&tx, "last_rebuild_at", &now_iso8601())?;
         tx.commit()
             .map_err(|e| EngineError::from_source("commit rebuild", e))?;
@@ -313,7 +350,7 @@ impl IndexBuilder {
             .conn
             .unchecked_transaction()
             .map_err(|e| EngineError::from_source("begin populate tx", e))?;
-        let stats = populate_in_tx(&tx, data_root)?;
+        let stats = populate_in_tx(&tx, data_root, RowidStrategy::Lookup)?;
         tx.commit()
             .map_err(|e| EngineError::from_source("commit populate", e))?;
         Ok(stats)
@@ -401,7 +438,11 @@ fn truncate_in_tx(tx: &Transaction<'_>) -> Result<()> {
 /// - **文件级**失败 → 记 issue,**继续**处理其余文件
 /// - **source 级**失败 → 记 issue,继续下一个 source
 /// - **一个 bank 都没进来且有错误** → 整体失败(返回 Err)
-fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> {
+fn populate_in_tx(
+    tx: &Transaction<'_>,
+    data_root: &Path,
+    strategy: RowidStrategy,
+) -> Result<BuildStats> {
     let mut stats = BuildStats::default();
     let sources = all_sources();
     if sources.is_empty() {
@@ -434,6 +475,7 @@ fn populate_in_tx(tx: &Transaction<'_>, data_root: &Path) -> Result<BuildStats> 
                         &mut stats.questions,
                         &mut stats.cards,
                         &mut stats.errors,
+                        strategy,
                     )?;
                 }
             }
@@ -506,14 +548,37 @@ pub struct BuildStats {
     pub issues: Vec<LoadIssue>,
 }
 
+/// `q` 表的 upsert 语句(生产路径:不带 `RETURNING`)。
+///
+/// **为什么用 upsert 而不是 `INSERT OR REPLACE`**:`INSERT OR REPLACE` = 删旧行 + 插新行
+/// → rowid 会变 → `q_fts.rowid` 映射就断了。upsert 只 UPDATE,rowid 不变,
+/// FTS 的 1:1 映射才成立。
+///
+/// 提在函数外面是因为它要被**两个**变体共用(生产路径 / `RETURNING` 对照变体),
+/// 而比值门禁要求两个变体**只差一个 `RETURNING rowid`** —— 语句写在循环里会让
+/// 对照变体每行多一次 `format!` 分配,污染比值。
+const Q_UPSERT_SQL: &str = "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, analysis, src, chapter, options) \
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+     ON CONFLICT(src, id) DO UPDATE SET \
+        num = excluded.num, type = excluded.type, question = excluded.question, \
+        nq = excluded.nq, nqstem = excluded.nqstem, answer = excluded.answer, \
+        answerText = excluded.answerText, analysis = excluded.analysis, \
+        chapter = excluded.chapter, options = excluded.options";
+
 fn insert_load_result(
     tx: &Transaction<'_>,
     r: &LoadResult,
     q_counter: &mut usize,
     card_counter: &mut usize,
     err_counter: &mut usize,
+    strategy: RowidStrategy,
 ) -> Result<()> {
     let src = r.bank_id.as_str();
+    // upsert 语句在**循环外**拼好 —— 两条语句只差一个 `RETURNING rowid`。
+    // 放循环里会让对照变体每行多一次 `format!` 分配,那会让「比值」失真
+    // (比值是门禁的判据,不能被对照变体自身的额外开销污染)。
+    let q_upsert_sql = Q_UPSERT_SQL;
+    let q_upsert_returning_sql = format!("{q_upsert_sql} RETURNING rowid");
     for q in &r.questions {
         let nq = norm(&q.stem);
         let nqstem = norm(&stem_of(&q.stem));
@@ -536,47 +601,56 @@ fn insert_load_result(
         // 选项文本(JSON)。**此前这一步完全没有** —— `Question.options` 到索引这儿
         // 就没了,练习页只能渲染写死的 A/B/C/D ⇒ 多选题没法答(schema 5 起补上)。
         let options_json = serde_json::to_string(&q.options).ok();
-        let q_insert = tx.execute(
-            "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, analysis, src, chapter, options) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(src, id) DO UPDATE SET \
-                num = excluded.num, type = excluded.type, question = excluded.question, \
-                nq = excluded.nq, nqstem = excluded.nqstem, answer = excluded.answer, \
-                answerText = excluded.answerText, analysis = excluded.analysis, \
-                chapter = excluded.chapter, options = excluded.options",
-            params![
-                q.id.as_str(),
-                q.number.map(|n| n as i64),
-                qtype,
-                q.stem,
-                nq,
-                nqstem,
-                answer,
-                answer_text,
-                analysis,
-                src,
-                chapter,
-                options_json,
-            ],
-        );
-        if let Err(e) = q_insert {
-            // 行级失败:计数 + 跳过该题,不中止整个 build(P0-1)
-            *err_counter += 1;
-            tracing::warn!(id = %q.id.as_str(), error = %e, "insert q failed — 跳过该题");
-            continue;
-        }
-        // upsert 不改 rowid → 无论这次是「插入」还是「更新」,rowid 都是同一条记录的。
-        // 用主键索引查回来(PK = (src, id) → 走 `sqlite_autoindex_q_1`)。
-        let rowid = match tx.query_row(
-            "SELECT rowid FROM q WHERE src = ? AND id = ?",
-            params![src, q.id.as_str()],
-            |r| r.get::<_, i64>(0),
-        ) {
-            Ok(rowid) => rowid,
-            Err(e) => {
-                *err_counter += 1;
-                tracing::warn!(id = %q.id.as_str(), error = %e, "lookup q rowid failed — 跳过该题");
-                continue;
+        let q_params = params![
+            q.id.as_str(),
+            q.number.map(|n| n as i64),
+            qtype,
+            q.stem,
+            nq,
+            nqstem,
+            answer,
+            answer_text,
+            analysis,
+            src,
+            chapter,
+            options_json,
+        ];
+        // **怎么把 rowid 拿回来** —— 两个策略,结果一样,速度不同(见 `RowidStrategy`)。
+        let rowid = match strategy {
+            RowidStrategy::Lookup => {
+                let q_insert = tx.execute(q_upsert_sql, q_params);
+                if let Err(e) = q_insert {
+                    // 行级失败:计数 + 跳过该题,不中止整个 build(P0-1)
+                    *err_counter += 1;
+                    tracing::warn!(id = %q.id.as_str(), error = %e, "insert q failed — 跳过该题");
+                    continue;
+                }
+                // upsert 不改 rowid → 无论这次是「插入」还是「更新」,rowid 都是同一条记录的。
+                // 用主键索引查回来(PK = (src, id) → 走 `sqlite_autoindex_q_1`)。
+                match tx.query_row(
+                    "SELECT rowid FROM q WHERE src = ? AND id = ?",
+                    params![src, q.id.as_str()],
+                    |r| r.get::<_, i64>(0),
+                ) {
+                    Ok(rowid) => rowid,
+                    Err(e) => {
+                        *err_counter += 1;
+                        tracing::warn!(id = %q.id.as_str(), error = %e, "lookup q rowid failed — 跳过该题");
+                        continue;
+                    }
+                }
+            }
+            RowidStrategy::Returning => {
+                // 已知回归版:让 upsert 语句自己把 rowid 吐出来。
+                // 慢 ~1.5 倍 —— **perf 门禁要抓的就是它**(比值判据,见 benches/perf.rs)。
+                match tx.query_row(&q_upsert_returning_sql, q_params, |r| r.get::<_, i64>(0)) {
+                    Ok(rowid) => rowid,
+                    Err(e) => {
+                        *err_counter += 1;
+                        tracing::warn!(id = %q.id.as_str(), error = %e, "insert q failed — 跳过该题");
+                        continue;
+                    }
+                }
             }
         };
         // 同步插入 FTS — question 与 analysis 都做 CJK 字间加空格,
