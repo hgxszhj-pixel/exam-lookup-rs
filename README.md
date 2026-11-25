@@ -176,7 +176,7 @@ cargo run --bin exam-cli -- --data-root /path/to/exam-lookup load --source json_
 | R-027 | 引擎卫生:调度器吞错、间隔档位失效、TOCTOU、tags 污染 | ✅ 6 项缺陷全修;R-021 的 6 条钉红全绿 |
 | R-028 | UI 响应性 + 练习页卫生 | ✅ 检索移出 UI 线程 + 练习页题目数可配 |
 | R-COVERAGE | Phase F 80% 覆盖率验收 | ✅ 纯逻辑 ~85%(Phase F 快照) |
-| R-PERF | Phase I 性能基线 + 容忍上限 | ✅ build_index ≤ 21ms / search_fts ≤ 2.5ms / search_like ≤ 3.0ms |
+| R-PERF | Phase I 性能基线 + 容忍上限 | ✅ build_index ≤ 35ms(粗网)+ 比值 ≤ 0.85 / search_fts ≤ 2.5ms / search_like ≤ 3.0ms |
 | R-FINAL | v1.0 封盘报告(2026-10-04) | ✅ 封盘,后续见 HANDOFF |
 
 > 2026-11-20 通读全项目轮的新报表(`R-030` 起)见 `docs/reports/` 目录,未并入本表。

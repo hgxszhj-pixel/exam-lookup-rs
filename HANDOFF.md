@@ -13,11 +13,11 @@
 | 维度 | 数值 |
 |---|---|
 | Crates | engine (lib) + app (bin, Dioxus) + cli (bin) |
-| Tests | **301 passed** (engine 202 + app 87 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ 268 通读全项目轮 +20(2026-11-20)→ 272 R-040 引擎清理 +4(2026-11-20)→ 283 T28 练习页一页 5 道 +2 · T29 卡片页浏览模式(2026-11-21)→ **301 通读全项目轮 +18(2026-11-25)** |
+| Tests | **309 passed** (engine 205 + app 91 + cli 13;**0 项 `#[ignore]`** —— T4a 钉住的 6 条已知缺陷本轮全部转成常跑用例并通过)— 历史:91 → 112 audit +9 → 121 watcher +2 → 123 watcher-restart +4 → 127 backoff +2 → 129 ssr(2026-10-12)→ 153 审计修复轮 +24(2026-11-04)→ 173 门禁真接线 +20(2026-11-04)→ 176 判题抽纯函数 +3(2026-11-13)→ 248 通读全项目轮 +72(2026-11-16)→ 268 通读全项目轮 +20(2026-11-20)→ 272 R-040 引擎清理 +4(2026-11-20)→ 283 T28 练习页一页 5 道 +2 · T29 卡片页浏览模式(2026-11-21)→ 301 通读全项目轮 +18(2026-11-25)→ **309 同轮续作 +8(2026-11-25:U7 比值门禁 +3 · U5 点击链路 +4 · 前一轮分项和本身少记 1)** |
 | Lint | cargo clippy --workspace --all-targets --locked -- -D warnings exit 0(0 errors) |
 | Build | cargo build --workspace --locked exit 0 |
 | fmt | `cargo fmt --all -- --check` **exit 0**(⚠️ 2026-11-16 之前**提交态跑不过** —— 旧的 28 个脏文件是 rustfmt 重排,本轮已按 T18 一次性 `cargo fmt --all` 落地) |
-| perf 门禁 | `cargo bench --locked -p exam-engine --bench perf` exit 0;阈值 `build_index` **21.0 ms**(2026-11-16 按本机实测锚点重标定,见 R-022) |
+| perf 门禁 | `cargo bench --locked -p exam-engine --bench perf` exit 0;**2026-11-25 起机器无关**:比值判据(`prod / RETURNING 对照 ≤ 0.85`,抓已知回归)+ 绝对阈值 **35 ms × 机器速度系数**(兜住慢机器,系数夹在 [0.5, 4.0])—— 见 R-057 |
 | 真实数据 E2E | Rust 索引 **22 banks / 1768 Q / 1278 cards / 0 errors**;Python `json_banks` 侧 17 banks / 1768 Q → 题目级 parity **0/1768(0.00%)**;**卡片 0/1278 · 合并答案 0/193** |
 
 ## 2026-11-20/21 通读全项目轮 —— 分支与落地方式
@@ -52,6 +52,26 @@ T11(proptest)· T22a/T22b(死代码)· T20/T21(文档漂移两轮)。
 
 **留给用户拍板的 22 条**在计划文件 §5(含 R-033 的 17.5% 影响面与三条修法、stem_exact 遮蔽 1.25%、
 两个超 800 行的脚本)。
+
+## 2026-11-24/25 通读全项目轮 —— 分支与落地方式
+
+**分支**:`audit-2026-11-24`(基线 `audit-2026-11-20` @ `4050ffe`)。
+**计划与台账**:`docs/plans/2026-11-24-full-project-audit.md` —— U1~U9 逐条标注
+完成 / 部分 / 未做,末尾有「**本轮没有做到的**」诚实清单。
+**报告**:`docs/reports/R-051` ~ `R-062`。
+
+| 票 | 报告 | 一句话 |
+|---|---|---|
+| U2 UI 去重 | R-051 | `ui/ask.rs` 与 `ui/cards.rs` 354 → 142 行(150 行逐字重复消除);4 页 SSR HTML 字节级一致 |
+| U6 CLAUDE.md 刷新 | R-052 | 87 条断言逐条核对,13 处修、11 处补;新增「怎么自己重数测试」 |
+| U4 engine 收口 | R-053 | **94 处** `EngineError::other(format!(...))` 转成类型化错误;bank 过滤片段归一;11,295 行结果集快照逐字节一致 |
+| U3 判红规则一份化 | R-055 | parity 门禁的判红规则收成**一份**(`scripts/parity_gate.py`);--self-test 与真实语料输出逐字节一致 |
+| U9 测试不碰用户数据 | R-056 | app 测试不再读写真实错题本;错题本损坏不再只写日志、给用户看 |
+| U7 perf 门禁机器无关 | R-057 | **比值判据**(机器无关)+ 机器速度系数;`scripts/perf_gate_red_test.sh` 证明门禁能红 |
+| U5 GUI 点击链路 | R-062 | 「点击 → 后台线程 → 结果回 UI」抽成 `background::run_in_background`,4 条测试;顺带修掉一个会炸掉 UI 事件回调的 panic 路径 |
+
+⚠️ **仍未做的**见计划文件的「本轮没有做到的」一节:U1(app crate 穷举审计)、
+U3(两个脚本拆到 800 行以下)、U5 的 **DOM 事件派发**那一半(公开 API 走不到,R-062 §4)。
 
 ## 已落档阶段
 
@@ -404,12 +424,11 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 **P1 —— 真缺陷 / 门禁漏洞**
 
-3. **perf 门禁改成机器无关**(R-022 残余风险):阈值 21.0 ms 是**绝对值**,换机器仍需重量
-   (本轮已实测:28 ms 在本机上会**放回归过去**)。根治要在同一轮 bench 里同时量
-   「修复版」和「`RETURNING` 版」,断言两者有可观差距 —— 需要引擎出一个
-   `RowidStrategy` 之类的开关,属引擎 API 变更。
-4. **~100 处历史 `EngineError::other(format!(...))`** 仍在拍平类型化错误
-   (本轮只转了新增的 10 处;`EngineError::from_source` 已就位,见 `error.rs`)。
+3. ~~**perf 门禁改成机器无关**~~ —— ✅ **已做**(R-057,2026-11-25):引擎出了
+   `RowidStrategy` 开关,bench 同一轮同机量「生产路径 vs `RETURNING` 对照」按**比值**
+   判红;绝对阈值由**机器速度系数**兜住慢机器。反证脚本 `scripts/perf_gate_red_test.sh`。
+4. ~~**~100 处历史 `EngineError::other(format!(...))`**~~ —— ✅ **已做**(R-053):
+   **94 处**转成类型化错误(`EngineError::from_source`),4 处刻意保留并写明理由。
 5. **T7 卡片语料差分 / T8 `answers_*.json` 合并差分 / T9 检索召回差分 / T11 property 测试**
    —— 四个 ticket 都没做(T7/T9/T11 是 agent 会话被 API 配额 429 中断,工作树干净;
    T8 的验收也没做)。T9 做完 R-009 才算有基线,当前仍是「已知偏差,无基线」。
@@ -441,14 +460,15 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 
 ```bash
 cargo build --workspace --locked
-cargo test --workspace --locked                          # 272 passed (engine 195 / app 64 + cli 13;0 ignored)
+cargo test --workspace --locked                          # 309 passed (engine 205 / app 91 + cli 13;0 ignored)
 cargo clippy --workspace --all-targets --locked -- -D warnings    # 0 error
 cargo fmt --all -- --check                               # clean
 cargo run --package exam-engine --example smoke_realdata
 # perf 预算门禁(缩放只许收紧:EXAM_PERF_BUDGET_SCALE 被夹到 ≤1.0)
 EXAM_PERF_BUDGET_SCALE=1 cargo bench --locked -p exam-engine --bench perf -- --sample-size 10
-# 反证门禁能红:把 crates/exam-engine/src/index.rs 的 upsert 改回 `... RETURNING rowid`
-#   → build_index 实测 25.9 ms > 上限 21.0 ms → 退出码 1;改回来即绿(见 R-022)
+# 反证门禁能红(2026-11-25 起是**比值**判据,不再看绝对阈值):
+bash scripts/perf_gate_red_test.sh
+#   → 把生产路径注入 `RETURNING` 变体 → 比值 1.02 > 0.85 → 退出码 1;自动还原(见 R-057)
 # CLI smoke
 cargo run --bin exam-cli -- load --source json_banks --data-root /tmp/nonexistent_xxx
 cargo run --bin exam-cli -- load --source json_banks --data-root /tmp/.

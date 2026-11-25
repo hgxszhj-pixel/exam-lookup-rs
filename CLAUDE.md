@@ -19,8 +19,8 @@ cache-first status.
 ## Commands
 
 ```bash
-# build / test / lint — the acceptance gate. Verified green on this machine at commit c5c6eb2:
-#   build exit 0 · 281 tests passed (engine 197 + app 71 + cli 13) · clippy 0 warnings · fmt exit 0
+# build / test / lint — the acceptance gate. Verified green on this machine at commit 9386e82:
+#   build exit 0 · 309 tests passed (engine 205 + app 91 + cli 13) · clippy 0 warnings · fmt exit 0
 /usr/local/bin/cargo build --workspace
 /usr/local/bin/cargo test  --locked --workspace
 /usr/local/bin/cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -50,13 +50,15 @@ after too. `load`/`index`/`dump`/`dump-cards`/`tick`/`run` all require it and fa
 
 ### Where the tests live
 
-**281 tests total: engine 197 / app 71 / cli 13 — 0 `#[ignore]`.** Recount with
+**309 tests total: engine 205 / app 91 / cli 13 — 0 `#[ignore]`.** Recount with
 `cargo test --locked --workspace`; the per-module split below is a snapshot of one commit, not a promise.
 
-- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 30, `parse` 25,
-  `search` 25, `cache` 19, `scheduler` 17, `types` 12, `source/*` 35, `perf_budget` 26, `watcher` 6, `error` 2);
-  app: 9 files (`state` 28, `wrongbook` 12, `ui/practice` 17, `atomic_write` 4, `ui/common` 3, `ui/settings` 3,
-  `ui/ask` 2, `app` 1, `ui/cards` 1).
+- **Inline** `#[cfg(test)] mod tests` in the module each test covers — engine: 12 files (`index` 31, `parse` 25,
+  `search` 28, `cache` 19, `scheduler` 17, `types` 12, `source/*` 35, `perf_budget` 29, `watcher` 6, `error` 3);
+  app: 13 files (`state` 30, `wrongbook` 12, `ui/practice` 19, `atomic_write` 4, `background` 4,
+  `ui/dedup_guard` 7, `ui/common` 3, `ui/settings` 3, `ui/ask` 3, `ui/cards` 3, `ui/ssr_dump` 1, `ui/wrong` 1,
+  `app` 1).
+  (`search`/`parse`/`ui/practice` 的数里含 `proptest!` 生成的用例 —— 按 `#[test]` 属性数会少算。)
 - **Integration** tests live in `crates/exam-cli/tests/cli_integration.rs` (13 tests) — the CLI's only coverage.
   They drive the real binary's argument handling (`--data-root` spellings normalise to one absolute path, missing
   `--data-root` fails loudly, `sources` lists every registered source, `dump` emits the expected top-level keys).
@@ -64,6 +66,11 @@ after too. `load`/`index`/`dump`/`dump-cards`/`tick`/`run` all require it and fa
 GUI tests use `dioxus-ssr` instead of a live window: build a `VirtualDom::new_with_props(harness, state)`, call
 `rebuild_in_place()`, then `render(&dom)` and assert on the HTML string. The harness **must** be a capture-free
 `fn(AppState) -> Element` pointer — that is what `new_with_props` requires (Dioxus 0.7 constraint).
+
+**SSR does not dispatch DOM events** — so `onclick` bodies never run in a test. That is why the
+background-thread half of a click lives in `background.rs` (`run_in_background`) instead of inline in the
+handler: it is the part we own, and it *is* covered. The dispatch half needs a real desktop event loop
+(R-062 §4).
 
 **Property tests**: `proptest` is a **dev-dependency only** (it must never appear in the shipped dependency
 graph). The pure functions (`norm` / `stem_of` / `cjk_expand` / `build_fts_term` / `escape_like` / `is_correct`)
@@ -263,15 +270,19 @@ picking up work.
   `cargo fmt --all` in the same change.
 - **Dioxus is not pinned.** `crates/exam-app/Cargo.toml` says `version = "0.7.9"` (a caret range) and the
   lockfile resolves **0.7.10**. README / R-004 claim `=0.7.9` pinning — that claim is stale.
-- **The perf budget is machine-relative, and the cap has to sit *between* the two anchors.** `build_index` is
-  capped at **21.0 ms** (`perf_budget.rs`), recalibrated on this machine on 2026-11-16 (the old 28 ms / 35 ms
-  numbers came from other machines). The same file pins the anchors (`BUILD_INDEX_FIXED_MS = 16.845`,
-  `BUILD_INDEX_REGRESSION_MS = 24.622`); `search_fts` is 2.5 ms and `search_like` 3.0 ms. The old 28 ms cap
-  would **not** have caught the historical `RETURNING` regression — that version measures 24.622 ms, under 28 but
-  over 21 — which is precisely why the number was re-measured here. `EXAM_PERF_BUDGET_SCALE` is clamped to
-  `MAX_SCALE = 1.0` (the cap may only tighten, never loosen), so CI enforces that same 21.0 ms: a shared runner
-  more than ~1.25× slower than a dev box will false-red. Changing a threshold means re-measuring on the machine
-  you are on.
+- **The perf budget is machine-relative — and since 2026-11-25 it no longer relies on one magic number.**
+  `build_index` (`perf_budget.rs`) now has **two** gates:
+  - a **ratio gate** (machine-independent): the bench measures the production path *and* a
+    `RETURNING` control variant in the same run and asserts `prod / control ≤ 0.85`
+    (measured 0.66 / 0.68 on two different machines). This is what catches the known regression.
+    The engine exposes `RowidStrategy::{Lookup, Returning}` + `rebuild_with()` for it.
+  - an **absolute cap of 35 ms**, scaled by a **machine speed factor** measured in the same run
+    (the control variant doubles as the speed gauge; clamped to `[0.5, 4.0]`).
+  The anchors stay pinned (`BUILD_INDEX_FIXED_MS = 16.845`, `BUILD_INDEX_REGRESSION_MS = 24.622`
+  — the latter is also the speed-factor baseline, so re-calibrating means re-measuring that **one**
+  constant). `search_fts` is 2.5 ms and `search_like` 3.0 ms. `EXAM_PERF_BUDGET_SCALE` is clamped to
+  `MAX_SCALE = 1.0` (the cap may only tighten, never loosen) — a shared runner no longer needs it.
+  `scripts/perf_gate_red_test.sh` injects the regression and asserts the gate really goes red.
 - **Two different data-root env vars, on purpose.** The GUI reads `EXAM_LOOKUP_DATA_ROOT`
   (`state.rs::ENV_DATA_ROOT`); the scripts and the `smoke_realdata` example read **`EXAM_DATA_ROOT`**. They are
   not interchangeable — setting one does nothing for the other.
