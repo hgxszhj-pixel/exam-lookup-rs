@@ -45,7 +45,7 @@
 |---|---|---|---|
 | **U1** | **app crate 穷举审计** —— 上一轮只做了模式扫描,本轮逐文件读完 `crates/exam-app/**`,找出真缺陷 | 只读(出报告) | 🔶 **部分** —— agent 被配额中断,没留下报告;集成方自己查出一条真缺陷(测试会动用户真实数据,已修 R-056)并补上损坏通知。**穷举审计本身未完成** |
 | **U2** | **UI 去重** —— `ui/ask.rs` 与 `ui/cards.rs` 81% 重复;`fixture_state`/`render_with_state` 在 4 处各抄一遍;`DbStatusBadge` 与 `DbStatusBanner` 近义组件并存 | `crates/exam-app/src/ui/**` | ✅ **完成** —— R-051:两页 354→142 行(150 行逐字重复消除);4 页 SSR HTML 字节级一致;新增去重回归守卫 |
-| **U3** | **Python 脚本卫生** —— `parity_check.py` 1399 行 / `recall_diff.py` 1241 行(仓库自己 800 行上限);判红规则**两份实现**;`recall_diff.py` 的 `explain()` 收 9 个位置参数、4 个裸 bool 成群出现 | `scripts/**` | 🔶 **部分** —— R-055:判红规则**一份化**完成(--self-test 与真实语料输出均逐字节一致);**两个脚本拆到 800 行以下未做**(抽取草稿在抽取过程中丢了函数体,已丢弃) |
+| **U3** | **Python 脚本卫生** —— `parity_check.py` 1399 行 / `recall_diff.py` 1241 行(仓库自己 800 行上限);判红规则**两份实现**;`recall_diff.py` 的 `explain()` 收 9 个位置参数、4 个裸 bool 成群出现 | `scripts/**` | ✅ **完成** —— R-055:判红规则**一份化**(`scripts/parity_gate.py`,实现数 = 1);R-058:`parity_check.py` 1366 → **4 个模块**(最大 496 行);R-059:`recall_diff.py` 1241 → **4 个模块**(最大 489 行)+ `explain()` 的 9 个位置参数改成 `@dataclass(frozen=True) ExplainInput`(字段顺序与原参数完全一致,3 个裸 bool 换成自解释名字)。**行为逐字节不变**(--self-test / 真实语料三模式 / `--help` 改前改后 diff 均无输出) |
 | **U4** | **engine 收口** —— 5 处同款 bank 过滤 SQL 片段;约 95 处 `EngineError::other(format!(...))` 仍拍平类型 | `crates/exam-engine/**` | ✅ **完成** —— R-053:**94 处**错误类型化(4 处刻意保留 `other()` 并写明理由)+ bank 过滤片段归一;11,295 行结果集快照逐字节一致 |
 | **U5** | **GUI 点击链路测试** —— 「DOM 点击 → 线程」那一环(上一轮明确缺) | `crates/exam-app/src/background.rs`(新)· `ui/settings.rs` | 🔶 **部分** —— R-062:「起线程 → 干活 → 送回结果」抽成 `background::run_in_background`,**4 条自动化测试**(跑在别的线程 / 结果原样回来 / work panic → Lost / 线程起不来 → SpawnFailed);顺带修掉「线程名含 NUL 会 panic」的真问题。**DOM 事件派发那一半单测走不到**(SSR 不带 `data-dioxus-id`、`Runtime::elements` 是 `pub(crate)`、事件只向上冒泡)—— 留给手工烟测 |
 | **U6** | **`CLAUDE.md` 再刷新一次** —— T20 写完它之后又落了 ~20 个 commit;实测它仍写「272 tests」(实际 **283**),且**完全没提** `recall_diff.py` / `dump_cards.py` / `CardItem.source_note` / `EngineError::from_source` / perf 阈值重标定 —— 而这是**每个新会话第一份读的文件** | `CLAUDE.md`(仓库根) | ✅ **完成** —— R-052:87 条断言逐条核对,13 处修、11 处补;新增「重算测试数的命令」 |
@@ -130,7 +130,7 @@ U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突
 | Ticket | 状态 | 原因 |
 |---|---|---|
 | **U1** app crate 穷举审计 | 🔶 部分 | agent 被 API 配额耗尽(429)中断,没留下报告。集成方自己查出一条真缺陷(测试动用户数据,已修 R-056),但**逐文件穷举审计本身没做完** |
-| **U3** 两个脚本拆到 800 行以下 | 🔶 部分 | 抽取草稿在抽取过程中丢了自测函数体(两边都没有),**已丢弃**以免交出坏掉的门禁脚本。只落了「判红规则一份化」 |
+| **U3** 两个脚本拆到 800 行以下 | ✅ 完成(R-058 + R-059) | 两个脚本各拆成 4 个模块,最大 496 行;`explain()` 改具名结构;行为逐字节不变(已由集成方复跑 `dump_parity.sh` 端到端 rc=0) |
 | **U5** GUI 点击链路测试 | 🔶 部分(R-062) | 我们自己写的那一环(点击 → 后台线程 → 结果回 UI)有 **4 条自动化测试**;**DOM 事件派发**那一半**公开 API 走不到**(详见 R-062 §4)—— 留给手工烟测 |
 | **U7** perf 门禁机器无关 | ✅ 完成(R-057) | 比值判据 + 机器速度系数;红/绿双向实测通过,红的那次固化成 `scripts/perf_gate_red_test.sh` |
 
