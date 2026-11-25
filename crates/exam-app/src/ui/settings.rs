@@ -147,11 +147,13 @@ pub fn SettingsPage() -> Element {
                                 // 或当前正在跑的重建的剩余时间)→ 放后台线程,别卡 UI。
                                 let state_bg = state.clone();
                                 std::thread::spawn(move || {
-                                    if next {
-                                        let _ = state_bg.ensure_watcher();
-                                    } else {
-                                        state_bg.stop_watcher();
-                                    }
+                                    // ⚠ 用 `sync_watcher` 而不是 `ensure_watcher`:
+                                    // `ensure_watcher` **不会**跟着改过的 data_root 走
+                                    // (它只在「还没在跑」时才启动,跑着的时候路径变了
+                                    // 它不管)⇒ 「改了路径 + 勾上启用」会监听**旧**路径。
+                                    // `sync_watcher(enabled)` 才会「停旧起新」。
+                                    // 见 R-061 F5。
+                                    state_bg.sync_watcher(next);
                                 });
                             }
                         },

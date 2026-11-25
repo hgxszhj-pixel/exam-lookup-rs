@@ -9,7 +9,7 @@
 //!
 //! **读不出来的行不再被静默丢掉**(L6b),**错题本写失败会告诉用户**(L6c)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::state::AppState;
 use dioxus::prelude::*;
@@ -255,6 +255,29 @@ fn grade_page(
     (right, total, wrong)
 }
 
+/// 本页每道题的判定标记:**题目 id → 对/错**(题号旁显示 ✓/✗ 用)。
+///
+/// **只给已作答的题打标**:在 `wrong_ids` 里的打 `false`(✗),其余已作答的打 `true`(✓)。
+///
+/// ⚠ **为什么是单独一个纯函数**:旧实现在 `submit_page` 里分**两轮**写这个 map ——
+/// 第一轮给答错的题打 `false`,第二轮给**每一道已作答的题**打 `true`,把 `false`
+/// **覆盖**掉了。于是页面上**每一道已答题都显示「✓ 答对」**(分数倒是对的,
+/// 于是屏幕自相矛盾:分数说 0/1,题号旁却全是 ✓)。
+///
+/// 一轮算完就没有「覆盖」这回事了 —— 这类 bug 是结构性的,不该靠记得加 `or_insert`
+/// 来防。见 R-061 F1。
+fn page_marks(
+    questions: &[PracticeQuestion],
+    picked: &HashMap<String, String>,
+    wrong_ids: &HashSet<String>,
+) -> HashMap<String, bool> {
+    questions
+        .iter()
+        .filter(|q| picked.contains_key(&q.id))
+        .map(|q| (q.id.clone(), !wrong_ids.contains(&q.id)))
+        .collect()
+}
+
 /// 提交本页:判分 + 错题入库 + 翻到下一页。
 ///
 /// 按钮和 Enter 键共用它 —— 按钮上写着「(Enter)」,那就得真的能按。
@@ -265,10 +288,10 @@ fn submit_page(state: &AppState, mut ui: PracticeUi) {
     let (mut sr, mut st) = ui.score();
     sr += r;
     st += t;
-    let mut marks: HashMap<String, bool> = HashMap::new();
     let mut msg = format!("本页 {r}/{t} 正确");
+    // 答错的题 id —— 先收集出来,`page_marks` 要用它区分「✓」和「✗」。
+    let wrong_ids: HashSet<String> = wrong.iter().map(|(q, _)| q.id.clone()).collect();
     for (q, pick) in wrong {
-        marks.insert(q.id.clone(), false);
         // 错题本写失败要**说出来**(L6c)—— 旧实现 `let _ = ...` 把错误吞了,
         // 用户以为进错题本了,其实没有。
         let wb = state.wrong_book.add(&q.id, &q.src, &q.stem, &pick);
@@ -277,12 +300,9 @@ fn submit_page(state: &AppState, mut ui: PracticeUi) {
             wrong_answer_message(&q.correct, &pick, wb)
         ));
     }
-    for q in &qs[start..end] {
-        if ui.picked.read().contains_key(&q.id) {
-            marks.insert(q.id.clone(), true);
-        }
-    }
-    ui.graded.write().extend(marks);
+    ui.graded
+        .write()
+        .extend(page_marks(&qs[start..end], &ui.picked.read(), &wrong_ids));
     ui.score.set((sr, st));
     ui.last_action.set(Some(msg));
     // 翻到下一页;本页已是最后一张就停在原地。
@@ -1041,6 +1061,67 @@ mod batch_tests {
         let bad = wrong_answer_message("A", "B", Err("磁盘满".into()));
         assert!(bad.contains("错题本写入失败"), "写入失败必须说出来: {bad}");
         assert!(bad.contains("磁盘满"), "失败原因要带出来: {bad}");
+    }
+
+    /// **回归(R-061 F1)**:答错的题不能被标成「✓ 答对」。
+    ///
+    /// 旧实现:`submit_page` 先给答错的题打 `false`,紧接着的第二个循环又给
+    /// **每一道已作答的题**打 `true` —— 把 `false` 覆盖掉了。
+    /// 结果:页面上**每一道已答题都显示「✓ 答对」**(分数倒是对的,
+    /// 于是屏幕自相矛盾:分数说 0/1,题号旁却全是 ✓)。
+    ///
+    /// 之前没有测试盯着 `submit_page` 造 marks 的那段逻辑,所以这个 bug
+    /// 一路活到了 2026-11-25 的穷举审计。
+    #[test]
+    fn a_wrong_answer_is_not_marked_as_correct() {
+        let q = PracticeQuestion {
+            id: "q1".to_string(),
+            src: "bank".to_string(),
+            stem: "题干".to_string(),
+            correct: "A".to_string(),
+            qtype: QuestionType::Single,
+            options: vec![],
+        };
+        // 选了 B,标准答案是 A ⇒ 答错。
+        let picked = HashMap::from([("q1".to_string(), "B".to_string())]);
+        let wrong_ids = HashSet::from(["q1".to_string()]);
+        let marks = page_marks(std::slice::from_ref(&q), &picked, &wrong_ids);
+        assert_eq!(
+            marks.get("q1"),
+            Some(&false),
+            "答错的题不能被标成「答对」—— 旧实现被第二个循环覆盖成了 true"
+        );
+    }
+
+    /// 同上,**答对的**题必须标成 `true`(别把上一条修成「一律 false」)。
+    #[test]
+    fn a_right_answer_is_marked_as_correct() {
+        let q = PracticeQuestion {
+            id: "q1".to_string(),
+            src: "bank".to_string(),
+            stem: "题干".to_string(),
+            correct: "A".to_string(),
+            qtype: QuestionType::Single,
+            options: vec![],
+        };
+        let picked = HashMap::from([("q1".to_string(), "A".to_string())]);
+        let marks = page_marks(std::slice::from_ref(&q), &picked, &HashSet::new());
+        assert_eq!(marks.get("q1"), Some(&true), "答对的题要标成「答对」");
+    }
+
+    /// **没作答**的题不该有标记(页面上不能给它画 ✓ 或 ✗)。
+    #[test]
+    fn an_unanswered_question_has_no_mark() {
+        let q = PracticeQuestion {
+            id: "q1".to_string(),
+            src: "bank".to_string(),
+            stem: "题干".to_string(),
+            correct: "A".to_string(),
+            qtype: QuestionType::Single,
+            options: vec![],
+        };
+        let marks = page_marks(std::slice::from_ref(&q), &HashMap::new(), &HashSet::new());
+        assert!(marks.is_empty(), "没作答的题不该被打标记: {marks:?}");
     }
 }
 

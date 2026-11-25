@@ -3,8 +3,23 @@
 **轮次**:2026-11-24 通读全项目轮(U1)
 **分支**:`audit/u1-app-crate-audit`(基于 `bd1e0d2`)
 **范围**:`crates/exam-app/**` 全部 17 个 `.rs` 文件,5669 行
-**性质**:只读审计 —— **本轮没有改任何生产代码**,唯一的临时改动是两条用于验证的探针测试,
+**性质**:只读审计 —— **审计 agent 本身没有改任何生产代码**,唯一的临时改动是两条用于验证的探针测试,
 跑完已 `git checkout` 还原(工作树干净)。
+
+---
+
+## 0.0 集成方的修复状态(2026-11-25)
+
+审计 agent 只出报告;**集成方**在合入后当场修了 4 条,其余 9 条列在
+`docs/plans/2026-11-24-full-project-audit.md` §5.2 待用户审核。
+
+| 编号 | 状态 | 修法 |
+|---|---|---|
+| **F1**(高) | ✅ **已修** | `submit_page` 里造 marks 的逻辑抽成纯函数 `page_marks(questions, picked, wrong_ids)` —— 一轮算完,**结构上**不再有「两轮互相覆盖」。配 3 条回归测试(答错 / 答对 / 没作答)。**反证**:把 `page_marks` 改回旧的两轮写法,`a_wrong_answer_is_not_marked_as_correct` 实测 rc≠0(断言 `Some(&false)` 拿到 `Some(&true)`) |
+| **F2**(高) | ✅ **已修** | `ui/ssr_dump.rs` 不再自己抄夹具,改用共享的 `ui/test_support::{fixture_state, render_page}` —— 抄漏 `wrong_book_path` 的那份删掉 |
+| **F5**(中) | ✅ **已修** | 勾选「自动重建」改用 `sync_watcher(next)`(停旧起新)而不是 `ensure_watcher()`(不跟改过的 data_root 走) |
+| **F9 / F10**(低) | ✅ **已修** | 夹具的 TempDir 改成 `Box::leak`(不再提前 drop);`ssr_dump` 的重复夹具删除(同 F2) |
+| F3 / F4 / F6 / F7 / F8 / F11 / F12 / F13 | ⏳ **待审核** | 见计划文件 §5.2 —— 每条都写了「为什么本轮没修」和「建议怎么修」 |
 
 ---
 

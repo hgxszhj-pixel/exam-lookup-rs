@@ -43,7 +43,7 @@
 
 | Ticket | 内容 | 归属文件 | 状态 |
 |---|---|---|---|
-| **U1** | **app crate 穷举审计** —— 上一轮只做了模式扫描,本轮逐文件读完 `crates/exam-app/**`,找出真缺陷 | 只读(出报告) | 🔶 **部分** —— agent 被配额中断,没留下报告;集成方自己查出一条真缺陷(测试会动用户真实数据,已修 R-056)并补上损坏通知。**穷举审计本身未完成** |
+| **U1** | **app crate 穷举审计** —— 上一轮只做了模式扫描,本轮逐文件读完 `crates/exam-app/**`,找出真缺陷 | 只读(出报告) | ✅ **完成** —— R-061:17 个 `.rs` 文件逐行读完,查出**高危 2 条 / 中危 6 条 / 低危 5 条**。集成方当场修了其中 4 条:**F1** 练习页 marks 被第二个循环覆盖成全 `true`(每道已答题都显示「✓ 答对」—— 已抽成纯函数 `page_marks` + 3 条回归测试,**注入旧 bug 实测 rc≠0**)、**F2** `ui/ssr_dump.rs` 抄夹具漏了 `wrong_book_path`(该文件自己文档里的命令会去动用户**真实**错题本 —— 改用共享夹具)、**F5** 勾选「自动重建」用 `ensure_watcher` 不跟改过的 data_root 走(改用 `sync_watcher`)、**F9/F10** 夹具 TempDir 提前 drop + `ssr_dump` 重复抄夹具。**其余 9 条列在 §5.2 待审** |
 | **U2** | **UI 去重** —— `ui/ask.rs` 与 `ui/cards.rs` 81% 重复;`fixture_state`/`render_with_state` 在 4 处各抄一遍;`DbStatusBadge` 与 `DbStatusBanner` 近义组件并存 | `crates/exam-app/src/ui/**` | ✅ **完成** —— R-051:两页 354→142 行(150 行逐字重复消除);4 页 SSR HTML 字节级一致;新增去重回归守卫 |
 | **U3** | **Python 脚本卫生** —— `parity_check.py` 1399 行 / `recall_diff.py` 1241 行(仓库自己 800 行上限);判红规则**两份实现**;`recall_diff.py` 的 `explain()` 收 9 个位置参数、4 个裸 bool 成群出现 | `scripts/**` | ✅ **完成** —— R-055:判红规则**一份化**(`scripts/parity_gate.py`,实现数 = 1);R-058:`parity_check.py` 1366 → **4 个模块**(最大 496 行);R-059:`recall_diff.py` 1241 → **4 个模块**(最大 489 行)+ `explain()` 的 9 个位置参数改成 `@dataclass(frozen=True) ExplainInput`(字段顺序与原参数完全一致,3 个裸 bool 换成自解释名字)。**行为逐字节不变**(--self-test / 真实语料三模式 / `--help` 改前改后 diff 均无输出) |
 | **U4** | **engine 收口** —— 5 处同款 bank 过滤 SQL 片段;约 95 处 `EngineError::other(format!(...))` 仍拍平类型 | `crates/exam-engine/**` | ✅ **完成** —— R-053:**94 处**错误类型化(4 处刻意保留 `other()` 并写明理由)+ bank 过滤片段归一;11,295 行结果集快照逐字节一致 |
@@ -120,7 +120,7 @@ U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突
       · **U7 perf 门禁机器无关 → 注入 `RETURNING` 变体,比值 1.024 > 0.85 → 退出码 1;
         还原 → 比值 0.746 → 退出码 0**(固化成 `scripts/perf_gate_red_test.sh`)
 - [x] `cargo test --locked --workspace` 全绿,测试数 283 → **303**(HEAD 基线,R-056 落地后)→ **305**(U7 +3:
-      `perf_budget` 的 `#[test]` 26 → 29)→ **309**(U5 +4:`background.rs` 的 4 条)
+      `perf_budget` 的 `#[test]` 26 → 29)→ **309**(U5 +4:`background.rs` 的 4 条)→ **312**(U1 修 F1 +3:`page_marks`)
 - [x] 集成分支上跑一次 `code-review`(两轴)—— Standards 轴的硬违规已整改;
       Spec 轴指出的「报告与代码对不上」「DoD 自证」等文档失真已全部订正
 - [x] `cargo fmt --all -- --check` exit 0;`cargo clippy --workspace --all-targets -- -D warnings` exit 0
@@ -129,7 +129,7 @@ U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突
 
 | Ticket | 状态 | 原因 |
 |---|---|---|
-| **U1** app crate 穷举审计 | 🔶 部分 | agent 被 API 配额耗尽(429)中断,没留下报告。集成方自己查出一条真缺陷(测试动用户数据,已修 R-056),但**逐文件穷举审计本身没做完** |
+| **U1** app crate 穷举审计 | ✅ 完成(R-061) | 逐文件读完 17 个 `.rs`;高危 2 条当场修掉(F1/F2),另有 F5/F9/F10 一并修;**余下 9 条列在 §5.2 待审** |
 | **U3** 两个脚本拆到 800 行以下 | ✅ 完成(R-058 + R-059) | 两个脚本各拆成 4 个模块,最大 496 行;`explain()` 改具名结构;行为逐字节不变(已由集成方复跑 `dump_parity.sh` 端到端 rc=0) |
 | **U5** GUI 点击链路测试 | 🔶 部分(R-062) | 我们自己写的那一环(点击 → 后台线程 → 结果回 UI)有 **4 条自动化测试**;**DOM 事件派发**那一半**公开 API 走不到**(详见 R-062 §4)—— 留给手工烟测 |
 | **U7** perf 门禁机器无关 | ✅ 完成(R-057) | 比值判据 + 机器速度系数;红/绿双向实测通过,红的那次固化成 `scripts/perf_gate_red_test.sh` |
@@ -141,4 +141,24 @@ U2 / U3 / U4 / U6 文件集互不重叠,可并发。U1 只读,与谁都不冲突
 | 其余五项 perf 指标没有比值判据 | `search_fts` / `search_like` / `search_cards_fts` / `load_json_banks` / `load_crawl_cards` 的 `regression_ms` 仍是 `None` —— 它们靠绝对阈值 + 机器速度系数。**与硬件慢慢相关的回归**可能被速度系数一起放宽掉(最坏 4× 以内可能漏)。根治要给每一项配同机对照变体 —— 另一个 ticket 的量 |
 | 速度系数是粗的 | 用 `build_index` 的对照变体量,却要套到 `search_fts` 上(CPU-bound 之间大致同比例,IO-bound 不一定)。误差 ±30% 量级,那些阈值本身留的余量是 42%~100%,够用但不精确 |
 | `BUILD_INDEX_REGRESSION_MS` 仍跟机器绑死 | 它现在同时是「回归版实测 P25」和「速度系数基准」。两条腿共用一个数是**有意的**(改一处忘一处会让阈值标定和速度基准各说各话),但换机器仍要重量这一个常量 |
+
+### §5.2 待用户审核:U1 审计查出来、**本轮没有**修的 9 条
+
+> 全部来自 `docs/reports/R-061-app-crate-audit-round2.md`(编号沿用该报告)。
+> 都不是「看着像 bug」—— 每一条都有具体的触发场景。**没修的理由**分三类:
+> 要改公开 API、要 GUI 手测才能确认、或者只是文档漂移。
+
+| 编号 | 严重度 | 一句话 | 为什么本轮没修 | 建议 |
+|---|---|---|---|---|
+| **F3** | 中 | `WrongBookStore::remove()` 单条删除写盘失败只 `tracing::error!`,**GUI 一字不说**(`clear()` 已被 N2 改成返回 `Result`,`remove()` 没跟上) | 要改 `remove()` 的签名 | 让 `remove()` 返回 `Result`,`ui/wrong.rs` 把失败显示出来 —— 与 `clear()` 对齐 |
+| **F4** | 中 | 勾选「自动重建」时 watcher 启动失败被吞,界面仍显示「已启用」;`is_watcher_enabled()` 是 `#[allow(dead_code)]`,UI 从不读 | `sync_watcher` 内部只 `tracing::warn!`,**不返回 Result**;要把错误送回 UI 线程得设计一条「后台线程 → UI 线程」的消息回路 | 让 `sync_watcher` 返回 `Result`,UI 侧用 `dioxus::prelude::spawn` 把结果送回 UI 线程(同「重建索引」的做法) |
+| **F6** | 中 | 导出的 `~/Desktop/exam-wrong.json` 每条 `correct_answer` 都是 `""`(`WrongBook::correct_answer` 只会 `String::new()`),尽管 `practice.rs` 手里有 `q.correct` | 要给 `WrongBookStore::add()` 加参数 | `add()` 多收一个 `correct: &str`,`practice.rs` 传 `&q.correct` |
+| **F7** | 中 | 带 fsync 的原子写(全量克隆 + 序列化 + 复检)在 **UI 线程**做 —— 与本仓「搜索/重建搬到后台线程」的规矩冲突 | 要把写盘整体挪到后台线程,涉及 `WrongBookStore` 的接口 | 参照 `background::run_in_background` 的做法 |
+| **F8** | 中 | 错题页的 `refresh` 只写不读 ⇒ Dioxus 0.7 订阅制下**不建立订阅** ⇒ 删除条目后列表不刷新(「全部清空」反而会刷新,因为它顺带写了渲染期读过的 `error_msg`) | **源码推导 + 框架文档,没能实跑复现** —— SSR 的 `rebuild_in_place()` 每次都无条件重渲染,测不出来 | 需一次 **GUI 手测**确认;若确认,`refresh` 里补一次读(读什么算「渲染期读过的」要定) |
+| **F11** | 低 | 5 处注释 / CLAUDE.md 漂移:`state.rs` 说 DbStatus 穷尽匹配在 `state.rs`(已在 `ui/common.rs`)、说设置文件在 `data_dir`(实际 `config_dir`)、`wrongbook.rs` 头注释说存正确答案(并没有)、`#[allow(dead_code)] // UI 还没接线` 已过期、CLAUDE.md 说测试只在 3 个文件 / watcher 是 `Option<JoinHandle>`(实为 `Option<WatcherSlot>`) | 纯文档 | 单独一个 docs commit 订正 |
+| **F12** | 低 | DB 锁中毒(`PoisonError`)被静默忽略 ⇒ 表现为「DB 未就绪」且**无原因** | `state.rs` 里几处 `lock()` 的错误处理 | 把中毒原因带进 `DbStatus` 的错误文案 |
+| **F13** | 低 | 练习页提示语以「本页 r/t 正确」开头,`starts_with("✗")` **永不成立** ⇒ 「✗ 答错」渲染成灰色 | 一行判断 | 改判断条件(或改提示语前缀) |
+
+**另有一条需要你拍板的产品问题**(来自 U1 的观察,不是缺陷):
+练习页一道题判完就**立刻翻页**,用户看不到自己刚选的对不对 —— 要不要停在本页等用户点「下一题」?
 

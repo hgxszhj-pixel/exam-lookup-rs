@@ -3,33 +3,19 @@
 //! 用法:`SSR_DUMP_DIR=/tmp/x cargo test -p exam-app ui::ssr_dump`。
 //! 未设 `SSR_DUMP_DIR` 时**跳过**(不是失败)。
 //! 用途:UI 重构前后把各页 SSR HTML 落盘做**字节级**对比。
+//!
+//! ⚠ **夹具用共享的那一份**(`ui/test_support.rs`)—— 本文件此前**自己抄了一份**,
+//! 抄漏了 `wrong_book_path` ⇒ `bootstrap_from` 走默认位置 ⇒ 这条**自己文档里写的**
+//! 命令会去读用户**真实**的错题本文件(`~/Library/Application Support/exam-lookup-rs/
+//! wrong.json`),文件损坏时还会被改名成 `.corrupt`。
+//! R-056 修过所有别的调用点,唯独漏了这个 —— 见 R-061 F2。
 
-use crate::state::{AppSettings, AppState, DbStatus};
+use crate::state::DbStatus;
 use crate::ui::common::{DbStatusIndicator, DbStatusVariant};
+use crate::ui::test_support::{fixture_state, render_page};
 use crate::ui::{AskPage, CardsPage, PracticePage, SettingsPage};
 use dioxus::prelude::*;
 use dioxus_ssr::render;
-
-fn fixture_state() -> AppState {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let settings = AppSettings {
-        data_root: dir.path().to_path_buf(),
-        db_path: dir.path().join("test.db"),
-        ..Default::default()
-    };
-    AppState::bootstrap_from(settings)
-}
-
-fn render_page(page: fn() -> Element, state: AppState) -> String {
-    fn harness(props: (AppState, fn() -> Element)) -> Element {
-        let (state, page) = props;
-        use_context_provider(|| state);
-        rsx! { {page()} }
-    }
-    let mut dom = VirtualDom::new_with_props(harness, (state, page));
-    dom.rebuild_in_place();
-    render(&dom)
-}
 
 fn render_bare(node: fn(DbStatus) -> Element, status: DbStatus) -> String {
     fn harness(props: (DbStatus, fn(DbStatus) -> Element)) -> Element {

@@ -22,7 +22,10 @@ pub(crate) fn fixture_state_with_auto_rebuild(auto_rebuild: bool) -> AppState {
 
 /// 造一个指向空临时目录的 AppState;`settings` 交给 `tweak` 微调。
 fn fixture_with(tweak: impl FnOnce(AppSettings) -> AppSettings) -> AppState {
-    let dir = tempfile::tempdir().expect("tempdir");
+    // 临时目录必须**活过整个测试** —— 它在 `AppState` 里被引用(错题本路径在它下面)。
+    // 提前 drop 的话,写错题本的测试会**重建**那个目录(而且永远不清理)。
+    let dir: &'static tempfile::TempDir =
+        Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
     let settings = tweak(AppSettings {
         data_root: dir.path().to_path_buf(),
         db_path: dir.path().join("test.db"),
@@ -57,7 +60,8 @@ pub(crate) fn render_page(page: fn() -> Element, state: AppState) -> String {
 /// 损坏的文件会被挪成 `.corrupt` 备份 —— 挪的是**这个临时目录里**的那份,
 /// 不是用户的真实错题本。
 pub(crate) fn fixture_state_with_corrupt_wrong_book() -> AppState {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir: &'static tempfile::TempDir =
+        Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
     let wb_path = dir.path().join("wrong.json");
     std::fs::write(&wb_path, b"{ not json").expect("write corrupt");
     let settings = AppSettings {
@@ -75,7 +79,8 @@ pub(crate) fn fixture_state_with_corrupt_wrong_book() -> AppState {
 /// `AppState::browse_cards`(直接查 `card` 表),不经过 FTS,
 /// 所以库里得有卡片才看得到东西。
 pub(crate) fn fixture_state_with_cards() -> AppState {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir: &'static tempfile::TempDir =
+        Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
     let crawl = dir.path().join("crawl");
     std::fs::create_dir_all(&crawl).expect("mkdir crawl");
     std::fs::write(
