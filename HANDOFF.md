@@ -563,6 +563,37 @@ push 到 main/master、`git reset --hard`、`git clean -fdx`、
 sh .claude/hooks/test-block-destructive.sh
 ```
 
+**21. advisor 特性:招牌功能本机用不了,但 subagent 树能用**
+
+推文讲 `claude --model sonnet --advisor opus`:主模型跑会话,Opus 当"顾问",
+在关键节点被咨询(提交修复前 / 同一个错误第二次出现 / 宣布完成前)。
+顾问能读到**完整对话**——包括失败的尝试和工具结果,所以不必把调试过程重讲一遍。
+
+官方文档 `code.claude.com/docs/en/advisor` 的硬条件,本机**三条都不满足**:
+1. **供应商**:advisor 是跑在 Anthropic 服务端的 **server tool**,只支持 Anthropic API /
+   Claude Platform on AWS / Claude Models on Google Cloud(Anthropic 托管)。
+   本机是 `ANTHROPIC_BASE_URL=https://api.minimaxi.com/anthropic` —— 第三方网关。
+   文档原话:"通过 LLM 网关时,取决于网关是否原样转发到 Anthropic API"。MiniMax 不实现这个 server tool
+2. **主模型**:顾问必须**不低于**主模型。可接受的主模型 = Haiku 4.5 / Sonnet 4.6+ /
+   Opus 4.6+ / Haiku 5.5 / Fable 5.x。本机主模型是 **MiniMax-M3**,不在表里
+3. `claude --help` 里**没有 `--advisor` 这个 flag**(文档说它是实验特性)
+
+⇒ **推文的招牌功能(advisor)在本机不可用**。
+
+但推文里真正值钱的是另一半 —— **三个只读 subagent**
+(trace 追失败路径 / tests 读失败与期望 / diff 看补丁与受影响的调用方)——
+**与模型无关,可以照搬**。
+
+而且要认清它给这台机器带来的**不是省钱**:三个档位全是 MiniMax-M3
+(`ANTHROPIC_SMALL_FAST_MODEL` 也是同一个),"用便宜的 Haiku 调查"这一层收益为零。
+真正的收益是 **独立上下文** —— 读失败路径的那个 agent 不带打补丁那个 agent 的假设,
+是对当前假设的独立检查。
+
+三个检查点里,两个已经被装好的东西覆盖:
+- "宣布完成前" → `superpowers:verification-before-completion`(已装)+ `.githooks/pre-commit`(已做)
+- "同一错误第二次出现" → `superpowers:systematic-debugging`(已装)
+- "提交修复前" → 还没有
+
 ## 下次会话候选
 
 1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` +
