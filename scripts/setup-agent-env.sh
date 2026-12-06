@@ -114,6 +114,22 @@ else
   note "set core.hooksPath=.githooks in $REPO_ROOT"
 fi
 
+say "== 5. worktree.baseRef = head =="
+# Default is "fresh" — new worktrees branch from origin/<default-branch>. On this
+# machine origin's default branch is not main, so a new worktree silently starts
+# from the wrong base. "head" branches from the local HEAD instead, carrying
+# unpushed commits and the current feature branch.
+if jq -e '.worktree.baseRef == "head"' "$SETTINGS" >/dev/null 2>&1; then
+  note "worktree.baseRef already head"
+else
+  [ -f "$SETTINGS.bak" ] || run cp "$SETTINGS" "$SETTINGS.bak"
+  TMPF=$(mktemp)
+  jq '.worktree.baseRef = "head"' "$SETTINGS" > "$TMPF"
+  run mv "$TMPF" "$SETTINGS"
+  run chmod 600 "$SETTINGS"
+  note "worktree.baseRef -> head (new worktrees branch from local HEAD, not origin's default)"
+fi
+
 say "== done =="
 note "undo cache-clock: restore $SETTINGS.bak, or run /cache-clock remove in Claude Code"
 note "next: /context once for the breakdown; /claude-ready audits a repo"

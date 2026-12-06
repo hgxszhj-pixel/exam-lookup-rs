@@ -625,7 +625,9 @@ sh .claude/hooks/test-block-destructive.sh
    sh scripts/setup-agent-env.sh --dry-run   # 先看会做什么
    sh scripts/setup-agent-env.sh             # 再跑
    ```
-   涵盖:ponytail mode off / cache-clock 接 statusline / 装 claude-ready / core.hooksPath
+   涵盖:ponytail mode off / cache-clock 接 statusline / 装 claude-ready / core.hooksPath /
+   `worktree.baseRef = "head"`(默认 `"fresh"` 会从 origin 的默认分支拉,本机 origin/HEAD
+   指向 `audit-fix-2026-10-12` 而不是 `main` —— 这就是本会话一开始踩的坑)
 8. ui-ux-pro-max 是**本地路径 marketplace**,不会自更新,GitHub 出新版要手动重装
 
 ## 验收命令
