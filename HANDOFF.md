@@ -219,6 +219,8 @@ claude plugin install mattpocock-skills@mattpocock     # → mattpocock-skills@m
 | `mattpocock-skills@mattpocock` | 1.3.2 | `mattpocock/skills` | 27 skill(上一轮已装) |
 | `superpowers@superpowers-dev` | 7.0.2 | `obra/superpowers` | 15 skill |
 | `document-skills@anthropic-agent-skills` | 1.0.0 | `anthropics/skills` | pdf / docx / pptx / xlsx |
+| `ponytail@ponytail` | 5.3.3 | `DietrichGebert/ponytail` | 6 skill + 3 hook(见第 8 节) |
+| `ui-ux-pro-max@ui-ux-pro-max-skill` | 2.15.0 | `nextlevelbuilder/ui-ux-pro-max-skill` | 7 skill + 10 MB 设计数据库 |
 
 superpowers 补齐了本地缺的:`verification-before-completion`(跑测试再宣称完成)、
 `writing-plans` / `executing-plans`、`subagent-driven-development`、`dispatching-parallel-agents`、
@@ -266,8 +268,8 @@ superpowers 补齐了本地缺的:`verification-before-completion`(跑测试再�
 |---|---|---|
 | `affaan-m/ECC` | ❌ 不装 | 328 skill + 72 agent + hooks runtime + MCP 配置;官方 README 自述"Do not stack install methods";与已有 110+ skill 冲突面过大,且 README 警告 MCP 全开会把 200k 窗口压到 ~70k |
 | `JuliusBrussee/caveman` | ❌ 暂不装 | SessionStart/SubagentStart hook 会**改掉 agent 读所有工具输出的方式**(日志/diff/JSON/测试输出在模型读到前被裁剪)+ 本地代理 + `caveman learn` 读磁盘上的 agent 历史。是换 agent 的眼睛,不是加技能。收益真实(它 benchmark 含 Rust,code 读写省 34.3% 成本)但副作用要先想清楚 |
-| `DietrichGebert/ponytail` | ⏳ 装 | 跟全局 AGENTS.md 同一套哲学(它 README 原话:"never cut validation, error handling, security, or accessibility")。⚠️ `userConfig.ledger` 默认 **true** → 每轮往 `~/.config/ponytail/band/<project>.csv` 写成本台账,另有 `webhookUrl` 可外发 → 装时把 ledger 关掉 |
-| `nextlevelbuilder/ui-ux-pro-max-skill` | ⏳ 装 | 80 styles / 194 palettes / 74 font pairings / 25 charts + accessibility 规则(stack 无关那部分正好补 exam-app 的主题系统)。⚠️ 23 个 stack 指南里**没有 Rust/Dioxus**(有 JavaFX / PySide6 / WPF / WinUI / Avalonia / Uno);需要 python3 跑 `uipro` |
+| `DietrichGebert/ponytail` | ✅ 已装 5.3.3 | 跟全局 AGENTS.md 同一套哲学(它 README 原话:"never cut validation, error handling, security, or accessibility")。`ledger` 已关 → 不写成本台账;`webhookUrl` 空 → 零外发。默认模式设 `off`(见第 8 节) |
+| `nextlevelbuilder/ui-ux-pro-max-skill` | ✅ 已装 2.15.0 | 80 styles / 194 palettes / 74 font pairings / 25 charts + accessibility 规则(stack 无关那部分正好补 exam-app 的主题系统)。⚠️ 23 个 stack 指南里**没有 Rust/Dioxus**(有 JavaFX / PySide6 / WPF / WinUI / Avalonia / Uno);需要 python3 跑 `uipro` |
 | `Graphify-Labs/graphify` | ⏳ 暂缓 | skill 已在本地,但 PyPI 包 `graphifyy` 要 python ≥ 3.11.5,本机 3.9.22 → 先修 python |
 | `multica-ai/andrej-karpathy-skills` | ⏳ 可选 | 只有 1 个 skill `karpathy-guidelines`;全局 AGENTS.md 已覆盖其大部分;GitHub 无 SPDX license,2026-04-20 后没再更新 |
 
@@ -293,6 +295,73 @@ Rust + Dioxus 题库桌面 app 没用。真正相关的只有 `accessibility` `c
 而 `find-skills` / `web-design-guidelines` / `grill-me` / `grilling` / `writing-for-agents` 用户已经有了。
 `impeccable` 首次运行会下载上游二进制 → 不装。
 
+## 2026-12-06 末:ponytail + ui-ux-pro-max 装完(踩坑记录)
+
+**8. ponytail 的 hook 逐行审计 + 默认模式设 `off`**
+
+装之前把 3 个 hook 的源码读了(`hooks/claude-codex-hooks.json` + 4 个 js):
+
+| hook | 事件 | 实际行为 |
+|---|---|---|
+| `ponytail-activate.js` | SessionStart(startup/resume/clear/compact) | ①写 `~/.claude/.ponytail-active` 标志文件 ②**把 ponytail 整套规则当隐藏上下文注入** ③跑 `ponytail-map.js`(3s 超时)生成"代码库地图" ④检测 statusLine 没配 → **主动让 Claude 去改用户的 `settings.json`** |
+| `ponytail-subagent.js` | SubagentStart | 同样往每个 subagent 注入 |
+| `ponytail-mode-tracker.js` | UserPromptSubmit(每轮) | 追踪 `/ponytail lite\|full\|ultra` 与 "stop ponytail" |
+
+结论:**默认 `full` 模式对这台机器是净负**。ponytail 的规则集和用户全局
+`/Users/hgxszhj/AGENTS.md` **是同一套东西**(ponytail 自己的 fallback 注释就写着
+"the same rules as AGENTS.md")。装上 = 每个 session 白白多注入一份英文版,
+而且两份措辞略有差异 → 规则漂移。代码库地图虽然好,但本仓库只有 3 个 crate,
+根 `CLAUDE.md` 已经把模块边界写死了,地图的边际价值有限。
+
+→ **默认模式设 `off`**:6 个 skill 变成**按需调用**(`/ponytail-audit` `/ponytail-debt`
+`/ponytail-review` …),每轮 0 额外上下文、0 额外进程。
+`ponytail-debt`(把 `shortcut:` 注释收成债务台账)和 `ponytail-audit`(全仓审计:
+bug/安全/并发/缺测试/性能)是真**增量**,不跟已有 skill 重叠。
+
+数据外发已查实(`hooks/band/register.tsx`):
+- `options.ledger !== false` 才写 CSV → 装时 `--config ledger=false` 已关,
+  `~/.config/ponytail/band/<project>.csv` **不会生成**
+- `if (url !== '')` 才发 webhook → `webhookUrl` 默认空 → **零网络外发**
+- `webhookToken` 是 sensitive 字段,不落 settings 文件
+
+⚠️ **还需用户手动执行一次**(harness 的安全检查拒绝了 worktree 会话写 `~/.claude/`
+和 `~/.config/` 之外的路径,`mkdir ~/.config/ponytail` 也被拒):
+```bash
+# 二选一 —— 让 ponytail 默认不注入规则集
+mkdir -p ~/.config/ponytail && printf '{\n  "defaultMode": "off"\n}\n' > ~/.config/ponytail/config.json
+# 或者走环境变量(ponytail-config.js 里优先级最高)
+# 在 ~/.claude/settings.json 的 env 段加:"PONYTAIL_DEFAULT_MODE": "off"
+```
+想常开(含代码库地图)时把 `off` 改成 `full`,或直接 `/ponytail full`。
+
+**9. ui-ux-pro-max 的 skill 目录是 `.claude/skills/`,不是 `skills/`**
+
+第一次按 ponytail 的样子 `--sparse .claude-plugin skills` → marketplace 加成功了,
+但 `plugin.json` 写的是 `"skills": "./.claude/skills/"`,**那个目录没被 checkout** →
+插件装上了但**一个 skill 都没有**(`.claude/` 目录压根不存在)。装完必须验:
+```bash
+ls ~/.claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.15.0/.claude/skills/
+```
+正确解法两条:
+- `--sparse .claude-plugin .claude/skills` → 但本机这条**失败**
+  (`git read-tree after sparse-checkout failed`),HTTPS 也超时("Operation too slow")
+- **最终解法:codeload 整包下载 + 本地路径注册**
+  ```bash
+  curl -sL -o /tmp/mp/uipro.tgz https://codeload.github.com/nextlevelbuilder/ui-ux-pro-max-skill/tar.gz/refs/heads/main
+  tar xzf /tmp/mp/uipro.tgz -C <dir>
+  claude plugin marketplace add <解出来的目录>
+  claude plugin install ui-ux-pro-max@ui-ux-pro-max-skill
+  ```
+  ⚠️ 代价:**本地路径注册的 marketplace 不会自更新**,GitHub 上有新版要手动重下重装。
+
+**10. 本机 GitHub 链路的三个坑**(这轮踩全了)
+1. `claude plugin marketplace add owner/repo` 内部是**完整 git clone** → 本机慢到超时。
+   救法:`--sparse <paths>` 走 sparse-checkout,ponytail 就是这么成功的
+2. codeload 整包下载会被截断(`gzip: unexpected end of file`)→
+   `curl -C -` **续传不被支持**(服务端返回 "doesn't support byte ranges",exit 33)→ 只能重下
+3. GitHub REST API **未认证 60 次/小时**,调研一轮就打满 → 之后只能等 reset
+   (`curl api.github.com/rate_limit` 看 `.rate.reset`)
+
 ## 下次会话候选
 
 1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` +
@@ -311,6 +380,9 @@ Rust + Dioxus 题库桌面 app 没用。真正相关的只有 `accessibility` `c
 5. `~/.claude/settings.json` 里有 minimax 的 API token(文件权限 600,没问题,别提交进仓库)
 6. 本仓库**没有** `.codegraph/` 索引 → codegraph MCP 对这里是空的,要用先 `codegraph init`
 7. graphify 要先修 python(独立 3.11+ venv)再 `pip install "graphifyy[chinese,mcp,watch,leiden]"`
+8. **ponytail 默认模式设 `off`**(见第 8 节末的命令)—— 不设的话它每个 session 都往上下文里
+   注入一份跟全局 AGENTS.md 重复的英文规则集;另外它会主动让 Claude 去改 `settings.json`
+   加 statusLine 徽章。ui-ux-pro-max 是**本地路径 marketplace**,不会自更新,GitHub 出新版要手动重装
 
 ## 验收命令
 
