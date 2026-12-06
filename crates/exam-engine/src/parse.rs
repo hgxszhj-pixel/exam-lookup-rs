@@ -20,8 +20,7 @@ use crate::types::BankOption;
 const PUNCT_CHARS: &[char] = &[
     ' ', '\t', '\r', '\n', // \s
     '\u{FF0C}', ',', // ，
-    '\u{3001}', '、',
-    '\u{FF1B}', ';', // ；
+    '\u{3001}', '、', '\u{FF1B}', ';', // ；
     '\u{FF1A}', ':', // ：
     '\u{FF01}', '!', // ！
     '\u{FF1F}', '?', // ？
@@ -31,8 +30,7 @@ const PUNCT_CHARS: &[char] = &[
     '\u{300B}', '>', // 》
     '\u{3010}', '[', // 【
     '\u{3011}', ']', // 】
-    '"', '\'',
-    '\u{2018}', '\u{2019}', // ’‘
+    '"', '\'', '\u{2018}', '\u{2019}', // ’‘
     '\u{201C}', '\u{201D}', // “”
     '-', '\u{2014}', // — (em-dash)
     '_', '/', '\\', '|',
@@ -287,7 +285,10 @@ pub fn parse_options(question: &str) -> Option<Vec<(char, String)>> {
             }
             j += 1;
         }
-        let end_byte = chars.get(end).map(|(idx, _)| *idx).unwrap_or(question.len());
+        let end_byte = chars
+            .get(end)
+            .map(|(idx, _)| *idx)
+            .unwrap_or(question.len());
 
         let text = question[start_byte..end_byte].trim_end();
         if !text.is_empty() {

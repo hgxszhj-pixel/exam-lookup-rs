@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OpenFlags, Transaction};
 
 use crate::error::{EngineError, Result};
 use crate::parse::{cjk_expand, join_answer_text, norm, stem_of};
-use crate::source::{LoadResult, Source, all_sources};
+use crate::source::{all_sources, LoadResult, Source};
 
 const SCHEMA_VERSION: i32 = 2;
 
@@ -145,11 +145,7 @@ impl IndexBuilder {
         self.init_schema()?;
         self.truncate()?;
         let stats = self.populate(data_root)?;
-        upsert_meta(
-            &self.conn,
-            "last_rebuild_at",
-            &now_iso8601(),
-        )?;
+        upsert_meta(&self.conn, "last_rebuild_at", &now_iso8601())?;
         tracing::info!(
             banks = stats.banks,
             questions = stats.questions,
@@ -175,7 +171,13 @@ impl IndexBuilder {
             let results = source.load(data_root)?;
             for r in results {
                 stats.banks += 1;
-                insert_load_result(&tx, &r, &mut stats.questions, &mut stats.cards, &mut stats.errors)?;
+                insert_load_result(
+                    &tx,
+                    &r,
+                    &mut stats.questions,
+                    &mut stats.cards,
+                    &mut stats.errors,
+                )?;
             }
         }
         tx.commit()
@@ -291,7 +293,10 @@ fn insert_load_result(
         );
         if let Err(e) = fts {
             *err_counter += 1;
-            return Err(EngineError::other(format!("insert card_fts {}: {e}", card.id)));
+            return Err(EngineError::other(format!(
+                "insert card_fts {}: {e}",
+                card.id
+            )));
         }
         *card_counter += 1;
     }
@@ -352,7 +357,13 @@ pub fn build_with_source<S: Source>(
     let mut stats = BuildStats::default();
     for r in results {
         stats.banks += 1;
-        insert_load_result(&tx, &r, &mut stats.questions, &mut stats.cards, &mut stats.errors)?;
+        insert_load_result(
+            &tx,
+            &r,
+            &mut stats.questions,
+            &mut stats.cards,
+            &mut stats.errors,
+        )?;
     }
     tx.commit()
         .map_err(|e| EngineError::other(format!("commit: {e}")))?;
@@ -429,7 +440,11 @@ mod tests {
             }"#,
         )
         .unwrap();
-        std::fs::write(banks.join("answers_demo.json"), r#"{"meta":{"title":"answers"},"questions":[]}"#).unwrap();
+        std::fs::write(
+            banks.join("answers_demo.json"),
+            r#"{"meta":{"title":"answers"},"questions":[]}"#,
+        )
+        .unwrap();
         std::fs::write(banks.join("ignored.json.bak"), "{}").unwrap();
 
         let mut conn = Connection::open_in_memory().unwrap();
@@ -443,11 +458,9 @@ mod tests {
         assert_eq!(count, 2);
 
         let (nq, answer): (String, String) = conn
-            .query_row(
-                "SELECT nq, answer FROM q WHERE id = 'demo-1'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT nq, answer FROM q WHERE id = 'demo-1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(answer, "A");
         assert!(nq.contains("题干"));
@@ -589,7 +602,10 @@ mod tests {
         let mut b = IndexBuilder::open_in_memory().unwrap();
         let stats = b.rebuild(dir.path()).expect("rebuild must succeed");
         // stats.questions 是 input 计数(2),与 DB 行数不同
-        assert_eq!(stats.questions, 2, "stats.questions 反映输入数,不是 DB 行数");
+        assert_eq!(
+            stats.questions, 2,
+            "stats.questions 反映输入数,不是 DB 行数"
+        );
         // DB 真实行数:同 id REPLACE → 1 行
         assert_eq!(
             b.stats().unwrap().questions,

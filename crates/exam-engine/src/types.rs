@@ -70,11 +70,11 @@ impl From<String> for QuestionId {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionType {
-    Single,    // 单选
-    Multiple,  // 多选
-    Judge,     // 判断
-    Fill,      // 填空
-    Unknown,   // 未识别类型
+    Single,   // 单选
+    Multiple, // 多选
+    Judge,    // 判断
+    Fill,     // 填空
+    Unknown,  // 未识别类型
 }
 
 impl QuestionType {
@@ -86,7 +86,9 @@ impl QuestionType {
             "multiple" | "multi" | "multi_choice" | "multi-choice" | "多选" | "多选题" => {
                 Self::Multiple
             }
-            "judge" | "boolean" | "true_false" | "true-false" | "判断" | "判断题" => Self::Judge,
+            "judge" | "boolean" | "true_false" | "true-false" | "判断" | "判断题" => {
+                Self::Judge
+            }
             "fill" | "fill_blank" | "fill-blank" | "填空" | "填空题" => Self::Fill,
             _ => Self::Unknown,
         }
@@ -117,7 +119,7 @@ impl std::fmt::Display for QuestionType {
 /// 单个选项:A/B/C/D 之一 + 文本。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BankOption {
-    pub key: String,  // "A" / "B" / "C" / "D"
+    pub key: String, // "A" / "B" / "C" / "D"
     pub text: String,
 }
 
@@ -196,12 +198,24 @@ mod tests {
     fn question_type_loose_parsing() {
         assert_eq!(QuestionType::from_str_loose("single"), QuestionType::Single);
         assert_eq!(QuestionType::from_str_loose("单选"), QuestionType::Single);
-        assert_eq!(QuestionType::from_str_loose("multi_choice"), QuestionType::Multiple);
-        assert_eq!(QuestionType::from_str_loose("多选题"), QuestionType::Multiple);
+        assert_eq!(
+            QuestionType::from_str_loose("multi_choice"),
+            QuestionType::Multiple
+        );
+        assert_eq!(
+            QuestionType::from_str_loose("多选题"),
+            QuestionType::Multiple
+        );
         assert_eq!(QuestionType::from_str_loose("judge"), QuestionType::Judge);
         assert_eq!(QuestionType::from_str_loose("判断题"), QuestionType::Judge);
-        assert_eq!(QuestionType::from_str_loose("fill-blank"), QuestionType::Fill);
-        assert_eq!(QuestionType::from_str_loose("unknown_type"), QuestionType::Unknown);
+        assert_eq!(
+            QuestionType::from_str_loose("fill-blank"),
+            QuestionType::Fill
+        );
+        assert_eq!(
+            QuestionType::from_str_loose("unknown_type"),
+            QuestionType::Unknown
+        );
         assert_eq!(QuestionType::from_str_loose(""), QuestionType::Unknown);
     }
 
@@ -252,9 +266,10 @@ mod tests {
 
     #[test]
     fn bank_meta_with_renamed_source_note() {
-        let meta: BankMeta =
-            serde_json::from_str(r#"{"title":"T","external":true,"year":"2024","sourceNote":"note"}"#)
-                .unwrap();
+        let meta: BankMeta = serde_json::from_str(
+            r#"{"title":"T","external":true,"year":"2024","sourceNote":"note"}"#,
+        )
+        .unwrap();
         assert_eq!(meta.title, "T");
         assert!(meta.external);
         assert_eq!(meta.year.as_deref(), Some("2024"));

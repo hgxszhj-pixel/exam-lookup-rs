@@ -103,8 +103,7 @@ fn main() -> Result<()> {
     // `.ok()` swallows "already initialized" errors (e.g. test harnesses).
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .try_init()
         .ok();
@@ -190,8 +189,7 @@ fn load_source(source_id: &str, data_root: &Path, filter: Option<&str>) -> Resul
         let hit = filter_lower
             .as_ref()
             .map(|f| {
-                bank_str.to_ascii_lowercase().contains(f)
-                    || title.to_ascii_lowercase().contains(f)
+                bank_str.to_ascii_lowercase().contains(f) || title.to_ascii_lowercase().contains(f)
             })
             .unwrap_or(true);
 
@@ -427,11 +425,7 @@ fn run_scheduler(cache: &Path, data_root: &Path, seconds: u64) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_secs(seconds));
         stop_clone.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    let outcomes = sched.run_loop_for(
-        data_root,
-        std::time::Duration::from_secs(seconds),
-        stop,
-    );
+    let outcomes = sched.run_loop_for(data_root, std::time::Duration::from_secs(seconds), stop);
     println!("run 完成:{} 次 tick outcome", outcomes.len());
     Ok(())
 }

@@ -69,8 +69,7 @@ impl Source for CrawlCardsSource {
             ));
         }
 
-        let entries =
-            std::fs::read_dir(&crawl_dir).map_err(|e| EngineError::io(&crawl_dir, e))?;
+        let entries = std::fs::read_dir(&crawl_dir).map_err(|e| EngineError::io(&crawl_dir, e))?;
         let mut results = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|e| EngineError::io(&crawl_dir, e))?;
@@ -216,8 +215,7 @@ mod tests {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos();
-                let path = std::env::temp_dir()
-                    .join(format!("{}-{}-{}", prefix, pid, nanos));
+                let path = std::env::temp_dir().join(format!("{}-{}-{}", prefix, pid, nanos));
                 std::fs::create_dir_all(&path)?;
                 Ok(Self(path))
             }
@@ -271,11 +269,7 @@ mod tests {
         )
         .unwrap();
         // 3) .bak 后缀跳过
-        std::fs::write(
-            crawl.join("示例-问答.json.bak"),
-            r#"{"questions":[]}"#,
-        )
-        .unwrap();
+        std::fs::write(crawl.join("示例-问答.json.bak"), r#"{"questions":[]}"#).unwrap();
         // 4) 全空 q+a 的记录应被跳过
         std::fs::write(
             crawl.join("部分空-问答.json"),

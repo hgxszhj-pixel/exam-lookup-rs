@@ -259,11 +259,7 @@ mod tests {
         .unwrap();
 
         // 2) 应跳过的文件
-        std::fs::write(
-            banks.join("answers_sample.json"),
-            r#"{"sample-bank": []}"#,
-        )
-        .unwrap();
+        std::fs::write(banks.join("answers_sample.json"), r#"{"sample-bank": []}"#).unwrap();
         std::fs::write(
             banks.join("selftest"),
             r#"{"meta":{"title":"x"},"questions":[]}"#,
@@ -402,8 +398,7 @@ mod tests {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos();
-                let path = std::env::temp_dir()
-                    .join(format!("{}-{}-{}", prefix, pid, nanos));
+                let path = std::env::temp_dir().join(format!("{}-{}-{}", prefix, pid, nanos));
                 std::fs::create_dir_all(&path)?;
                 Ok(Self(path))
             }
