@@ -135,6 +135,18 @@ exam-cli (clap)   exam-app (Dioxus 0.7.9)
     不能塞进 handle slot;消费线程用 `rx.recv_timeout(500ms)` 轮询 `watcher_enabled` 退出。
     `data_root` 变更后要强制重启 watcher → 走 `AppState::sync_watcher`,不是 `ensure_watcher`(后者幂等 no-op)。
 
+## 调试与收尾的检查点
+
+1. **同一个错误第二次出现** → 先写下**修正后的假设**再动手。连续两次同样失败说明假设错了,不是实现错了。
+2. **动手改之前** → 让一个**只读** subagent 独立看一遍失败路径(`trace` 追失败路径 / `tests` 读失败与期望 /
+   `diff` 看补丁与受影响的调用方)。价值不在于更便宜(本机三个模型档位是同一个),而在于**它不带你那份假设**;
+   用 `superpowers:dispatching-parallel-agents` 起。
+3. **宣布完成之前** → 说清楚**哪些检查过了、哪些还没验**。门禁是上面那四条命令,不是"看着对"。
+
+原始形态是 Claude Code 的 `--advisor`(顾问读完整对话,含失败的尝试与工具结果);本机用不了
+(`ANTHROPIC_BASE_URL` 指向 minimaxi 网关,而 advisor 是 Anthropic 服务端的 server tool;且顾问须不低于主模型,
+MiniMax-M3 不在可接受的主模型表内)—— 只读 subagent 是等价替代,详见 `HANDOFF.md` 第 21 节。
+
 ## 新增一个 source
 
 1. 新建 `crates/exam-engine/src/source/<name>.rs`,实现 `Source` trait(`id` / `display_name` / `interval` / `load`)。

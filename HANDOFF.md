@@ -592,7 +592,9 @@ sh .claude/hooks/test-block-destructive.sh
 三个检查点里,两个已经被装好的东西覆盖:
 - "宣布完成前" → `superpowers:verification-before-completion`(已装)+ `.githooks/pre-commit`(已做)
 - "同一错误第二次出现" → `superpowers:systematic-debugging`(已装)
-- "提交修复前" → 还没有
+- "提交修复前" → **已补进根 `CLAUDE.md` 的「调试与收尾的检查点」**(用只读 subagent 当等价替代)
+
+⇒ 根 `CLAUDE.md` 新增「调试与收尾的检查点」一节(3 条),并注明 advisor 在本机不可用、只读 subagent 是替代。
 
 ## 下次会话候选
 
