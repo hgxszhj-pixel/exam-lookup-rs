@@ -5,7 +5,12 @@
 *.db-wal
 *.db-shm
 .DS_Store
-.claude/
+# .claude/ is ignored except the two things that are meant to be shared:
+# settings.json (the project's permission rules) and hooks/ (the blocking guard).
+# Everything else there — skills, worktrees, local state — stays local.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 # MCP server config stays at user scope (~/.mcp.json) — a project-local one would
 # carry machine-specific absolute paths into the repo.
 .mcp.json

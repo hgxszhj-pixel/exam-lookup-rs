@@ -522,6 +522,47 @@ Anthropic 官方示例在 `anthropics/claude-code-playground` 的 `claude-code/m
   - ⚠️ 它把权限写到**项目级** `.claude/settings.json`,但本仓库 `.gitignore` 忽略了 `.claude/`
     → 要共享得改 .gitignore,或放到 user 级 `~/.claude/settings.json`
 
+**20. 项目级权限 + 一个 mod 绕不过去的硬边界**
+
+`claude-ready` 那条推文的真正价值是 permissions,而 worktree 会话改不了 `~/.claude/settings.json`
+→ 改放**项目级** `.claude/settings.json`,顺带能被团队共享。
+
+`.gitignore` 从 `.claude/` 改成:
+```
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+```
+skills / worktrees / 本地状态仍然不提交。
+
+**`.claude/settings.json`**
+- `permissions.allow`(16 条):cargo test/build/clippy/fmt/bench/run/doc、git status/log/diff/show/branch、rg
+  —— 本机之前**一条都没有**,每条 bash 都要人点
+- `permissions.ask`:`Bash(git push *)` —— 官方文档明说 ask 规则在自动模式下**仍然强制提示**,
+  而 `git push *` 默认被自动模式放行 → 这条才是真闸门
+- `permissions.deny`:force push / `--force-with-lease` / `git reset --hard` / `git clean -fdx`,
+  以及 `Read`/`Edit` 的 `.env*` 与 `secrets/**`
+  (官方语义:`Edit(path)` 覆盖所有改文件的内置工具;裸文件名按 gitignore 语义**任意深度**匹配;
+  deny/ask 比 allow 匹配更深)
+- `hooks.PreToolUse`(matcher `Bash`)→ `.claude/hooks/block-destructive.sh`
+
+**为什么还要 hook 而不只靠 deny**:官方《规则、hook 和 mod 之间的优先级》说
+**"阻止 hook 也优先于 allow 规则"**,而且 mod 的 `tool.check` 在 PreToolUse hook **之后**才给答案
+→ settings 级 PreToolUse hook 退出码 2 是 **mod 绕不过去的硬边界**。
+本机 `cc-plugin-sec-default` 没加载(见第 18 节),`blast-radius` / `secret-guard` 只是软保证;
+这个 hook 才是硬的。
+
+hook 拦的:force push(含 `--force-with-lease`、refspec `main:main`、跨 `&&` 的 `cd x && git push -f`)、
+push 到 main/master、`git reset --hard`、`git clean -fdx`、
+`rm -rf` 指向 `/` `~` `*` `.` `..` `/Users/*` `/home/*`。
+**不拦**:`git clean -fd`(普通清理)、`rm -rf target`、`git reset --soft`、
+`git push origin main-feature`、`git push --follow-tags`(避免 `-f` 子串误判)。
+
+测试表 31 条,全绿:
+```bash
+sh .claude/hooks/test-block-destructive.sh
+```
+
 ## 下次会话候选
 
 1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` +
