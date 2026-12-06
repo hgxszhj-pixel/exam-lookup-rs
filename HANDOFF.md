@@ -207,19 +207,110 @@ claude plugin install mattpocock-skills@mattpocock     # → mattpocock-skills@m
 - 插件安装走 marketplace(`claude plugin marketplace add mattpocock/skills`),不是 `~/.claude/skills/` 手工拷;
   手工拷的版本不会自更新,且容易漏 `references/` `scripts/` 子目录(本机 `check` 就漏了)
 
+## 2026-12-06 晚:Agent skills 扩容 + 门禁修复 + memory 落地
+
+**背景**:用户转了两条 X 帖子(Claude Code Skill Top 10 / Boris Cherny 28 分钟演讲),要求
+「结合本地已装环境,给出该装哪些 skill 的列表」,并按建议执行。
+
+**1. 新装插件**(全部走 marketplace,自更新)
+
+| 插件 | 版本 | 来源 | 内容 |
+|---|---|---|---|
+| `mattpocock-skills@mattpocock` | 1.3.2 | `mattpocock/skills` | 27 skill(上一轮已装) |
+| `superpowers@superpowers-dev` | 7.0.2 | `obra/superpowers` | 15 skill |
+| `document-skills@anthropic-agent-skills` | 1.0.0 | `anthropics/skills` | pdf / docx / pptx / xlsx |
+
+superpowers 补齐了本地缺的:`verification-before-completion`(跑测试再宣称完成)、
+`writing-plans` / `executing-plans`、`subagent-driven-development`、`dispatching-parallel-agents`、
+`using-git-worktrees`、`finishing-a-development-branch`、`requesting/receiving-code-review`。
+
+**2. 去重**:本地同名旧版移到 `~/.claude/skills-backup/`(三个目录,均不在 `~/.claude/skills/` 下,
+不会被自动加载;`mv` 回去即可恢复):
+- `mattpocock-stale-2026-12-06/` — tdd / grill-me / grill-with-docs / improve-codebase-architecture / setup-matt-pocock-skills / triage
+- `superpowers-stale-2026-12-06/` — brainstorming / systematic-debugging(手工拷的 superpowers 原版)
+- `source-command-2026-12-06/` — 25 个老 Source CLI 迁移版
+
+**3. 修好 pre-commit 门禁**(Boris Tip 5「给 Claude 一个检查自己工作的方式」)
+
+根因:`~/.git-hooks/pre-commit` 委托给一个已不存在的 lefthook 二进制 → 打印
+`Can't find lefthook in PATH` 后 **exit 0** → 门禁静默不跑。
+再往下一层:**提交态的代码本来就不是 rustfmt 干净的**(`cargo fmt --check` 1074 行 diff),
+这正是那 28 个文件的 fmt 改动一直没人提交的原因。
+
+修法:
+- 新增 `.githooks/pre-commit`:`cargo fmt --all --check` + `cargo clippy --workspace --all-targets -- -D warnings`;
+  无 staged `.rs` 改动时跳过;`SKIP=1` 可绕过。测试不进 hook(冷 target 编译太慢),留在手工门禁 + CI
+- 把 `cargo fmt --all` 的格式化结果**提交了**(commit `1c3112e`),格式化后 129 tests 全绿
+- ⚠️ **还需用户手动执行一次**(harness 不允许 worktree 会话改共享 checkout 的 git config):
+  ```bash
+  cd /Users/hgxszhj/develop_software/exam-lookup-rs
+  git config core.hooksPath .githooks    # repo-local,覆盖全局失效的 lefthook 路径
+  ```
+
+**4. 目录级 CLAUDE.md**(Boris Tip 6「嵌套文件按需加载」)
+新增 `crates/exam-engine/CLAUDE.md`:engine 专属的模块边界表 + 5 个坑 + 新增 source 流程。
+根 `CLAUDE.md` 只留跨 crate 的部分 → 改 exam-app 时不再加载 engine 细节。
+
+**5. 项目 memory 落地**(Boris Tip 8 的 `#` 记忆快捷方式)
+本项目 memory 目录之前是**空的**。已写入 4 条环境事实(非代码可推导的那种)+ `MEMORY.md` 索引:
+- `claude-worktree-baseref-points-at-audit-branch.md` — EnterWorktree 默认 baseRef=fresh,
+  分支自 origin 的默认分支(**不是 main**)
+- `gh-cli-is-not-authenticated.md` — gh 未认证 → issue tracker 只能是本地 `.scratch/`
+- `python-env-is-3-9-with-broken-pyenv-shim.md` — python3 = ServBay 3.9.22 + CA 坏 + pyenv shim 不存在
+  → 挡掉 `graphifyy`(要 ≥3.11.5)和 `mempalace` MCP
+- `exam-lookup-rs-verification-gate.md` — 4 条验收命令 + 门禁失效的根因
+
+**6. 调研但未装**(Top 10 里剩下几个,判断为不装或暂缓)
+
+| repo | 判断 | 理由 |
+|---|---|---|
+| `affaan-m/ECC` | ❌ 不装 | 328 skill + 72 agent + hooks runtime + MCP 配置;官方 README 自述"Do not stack install methods";与已有 110+ skill 冲突面过大,且 README 警告 MCP 全开会把 200k 窗口压到 ~70k |
+| `JuliusBrussee/caveman` | ❌ 暂不装 | SessionStart/SubagentStart hook 会**改掉 agent 读所有工具输出的方式**(日志/diff/JSON/测试输出在模型读到前被裁剪)+ 本地代理 + `caveman learn` 读磁盘上的 agent 历史。是换 agent 的眼睛,不是加技能。收益真实(它 benchmark 含 Rust,code 读写省 34.3% 成本)但副作用要先想清楚 |
+| `DietrichGebert/ponytail` | ⏳ 装 | 跟全局 AGENTS.md 同一套哲学(它 README 原话:"never cut validation, error handling, security, or accessibility")。⚠️ `userConfig.ledger` 默认 **true** → 每轮往 `~/.config/ponytail/band/<project>.csv` 写成本台账,另有 `webhookUrl` 可外发 → 装时把 ledger 关掉 |
+| `nextlevelbuilder/ui-ux-pro-max-skill` | ⏳ 装 | 80 styles / 194 palettes / 74 font pairings / 25 charts + accessibility 规则(stack 无关那部分正好补 exam-app 的主题系统)。⚠️ 23 个 stack 指南里**没有 Rust/Dioxus**(有 JavaFX / PySide6 / WPF / WinUI / Avalonia / Uno);需要 python3 跑 `uipro` |
+| `Graphify-Labs/graphify` | ⏳ 暂缓 | skill 已在本地,但 PyPI 包 `graphifyy` 要 python ≥ 3.11.5,本机 3.9.22 → 先修 python |
+| `multica-ai/andrej-karpathy-skills` | ⏳ 可选 | 只有 1 个 skill `karpathy-guidelines`;全局 AGENTS.md 已覆盖其大部分;GitHub 无 SPDX license,2026-04-20 后没再更新 |
+
+**7. `hsynozdamar-byte/claude-skills-edited` 调研**(用户中途问的)
+
+63 star,2026-10-14 建仓后**再没更新过**;无 `.claude-plugin/` → 只能手工拷,不自更新。
+本质是**二次分发的策展合集**:59 个公开 skill + 6 个 subagent,来自 ~30 个上游仓
+(addyosmani/web-quality-skills、anthropics/skills、coreyhaines31/marketingskills、
+vercel-labs/agent-skills、mattpocock/skills、wshobson/agents …),每个 skill 目录带 `SOURCE.md`
+标注原作者/许可,另有 `THIRD-PARTY-NOTICES.md`。
+
+它真正有价值的是**手法**不是内容:
+1. **描述压到 < 200 字符** —— Claude Code 的 skill 描述有体积预算,描述太长会把别的 skill 挤出可选列表。
+   用户本地 ~110 个 skill 的描述普遍偏长(`pua` 那条有 20 多个触发短语)→ **这才是该抄的**
+2. 长 MUST/NEVER 清单 → 具体默认值 + 决策规则,细节挪进 `references/`
+3. 无出处的统计数字删掉或标注「undated」,死链清理
+4. agency-agents 的 persona 改写成 Claude Code subagent(kebab-case 名、工具白名单)
+
+内容层面按相关性筛过:59 个里 ~30 个是营销/移动端/React 专用(`ai-seo` `aso` `cro` `paywalls`
+`gsap-core` `magic-ui` `shadcn` `text-to-lottie` `app-store-screenshots` `appllama-*` …),对一个
+Rust + Dioxus 题库桌面 app 没用。真正相关的只有 `accessibility` `core-web-vitals`
+`better-*` 系列(jakubkrehel,8 个)`frontend-design` `impeccable` `design-review` 等,
+而 `find-skills` / `web-design-guidelines` / `grill-me` / `grilling` / `writing-for-agents` 用户已经有了。
+`impeccable` 首次运行会下载上游二进制 → 不装。
+
 ## 下次会话候选
 
-1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` + HANDOFF 更新合回 main
-   (⚠️ main 工作区的 `HANDOFF.md` 有未提交改动,merge 前先 `git checkout -- HANDOFF.md` 或先把它 commit 掉)
-2. main 工作区那 28 个文件的 `cargo fmt --all` 纯格式化改动仍**未提交**,需单独 commit
-3. `~/.git-hooks/pre-commit` 的 lefthook 路径已失效
-   (`deepseek-harness/node_modules/.pnpm/lefthook-darwin-x64@2.1.9/...` 不存在)
-   → 每次 commit 打印 `Can't find lefthook in PATH` 后 **exit 0**,pre-commit 门禁静默不跑
-4. `check` skill 的 triage 模式写死 `~/www/AGENTS.md` + "Tang"(Matt 个人环境),本机没有 → 该模式不可用
-5. graphify 未装:PyPI 包名是 **`graphifyy`**(不是 `graphify`),要求 Python **>= 3.11.5**,
-   本机 `python3` 是 ServBay **3.9.22**、`~/.pyenv/shims/python3` 不存在 → 需先修 python(独立 venv)
-   再 `pip install "graphifyy[chinese,mcp,watch,leiden]"`
+1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` +
+   `.githooks/` + `crates/exam-engine/CLAUDE.md` + fmt 提交 + HANDOFF 更新合回 main
+   (⚠️ main 工作区的 `HANDOFF.md` 与 26 个 `.rs` 有未提交改动,merge 前先
+   `git checkout -- HANDOFF.md crates/` 或先把它们 commit 掉)
+2. `git config core.hooksPath .githooks`(在主 checkout 执行一次)—— 之后 pre-commit 才真正生效
+3. `~/.claude/settings.json` 可选加两块(Boris Tip 1/7):
+   - `permissions.allow` 预批准 `cargo test/build/clippy/fmt`、`git status/log/diff`、`rg`
+     —— 现在**一条 allow 规则都没有**,每条 bash 都要人点
+   - `permissions.deny` 锁死 `rm -rf`、`git push --force`、`git reset --hard`
+   - `worktree.baseRef: "head"` —— 修「新 worktree 从 origin 默认分支而不是 main 拉」的 bug
+4. `~/.claude/settings.json` 里 5 个 MCP server 全开着(codegraph / mempalace / camoufox-reverse /
+   js-reverse-mcp / cua-computer-use)—— ECC 的作者提醒过「MCP 全开会吃上下文」,而且
+   **mempalace 起不来**(pyenv shim 不存在)、另外三个是逆向工程用的,日常写 Rust 用不上
+5. `~/.claude/settings.json` 里有 minimax 的 API token(文件权限 600,没问题,别提交进仓库)
 6. 本仓库**没有** `.codegraph/` 索引 → codegraph MCP 对这里是空的,要用先 `codegraph init`
+7. graphify 要先修 python(独立 3.11+ venv)再 `pip install "graphifyy[chinese,mcp,watch,leiden]"`
 
 ## 验收命令
 
@@ -227,6 +318,7 @@ claude plugin install mattpocock-skills@mattpocock     # → mattpocock-skills@m
 cargo build --workspace
 cargo test --workspace                                     # 129 passed (108 engine + 21 app)
 cargo clippy --workspace --all-targets -- -D warnings     # exit 0
+cargo fmt --all --check                                    # 现在 exit 0(2026-12-06 起)
 cargo run --package exam-engine --example smoke_realdata
 # 单测 / 单模块
 cargo test -p exam-engine rebuild_is_idempotent
