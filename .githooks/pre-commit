@@ -1,0 +1,49 @@
+#!/bin/sh
+# Repo-local pre-commit gate for exam-lookup-rs.
+#
+# Why this exists: the machine-wide `core.hooksPath` points at ~/.git-hooks, whose
+# pre-commit delegates to a lefthook binary that no longer exists. It prints
+# "Can't find lefthook in PATH" and exits 0 — so commits went through with no
+# fmt/clippy check at all. This hook is the repo-local replacement:
+#
+#   git config core.hooksPath .githooks     # repo-local, overrides the global path
+#
+# What it runs (and why not more):
+#   - cargo fmt --check      : instant, catches the drift this repo already has
+#   - cargo clippy ... -D warnings : the real acceptance gate from HANDOFF.md
+#   - cargo test             : NOT here. ~3s of tests but a full rebuild on a cold
+#                              target dir is minutes. Tests stay in the manual gate
+#                              (HANDOFF.md "验收命令") and in CI.
+#
+# Escape hatch: SKIP=1 git commit ...      (or git commit --no-verify)
+
+set -e
+
+if [ "$SKIP" = "1" ]; then
+    echo "[pre-commit] SKIP=1 — gate skipped"
+    exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Only gate Rust changes; a docs-only commit should not pay for a clippy run.
+if ! git diff --cached --name-only | grep -qE '\.rs$'; then
+    echo "[pre-commit] no staged .rs changes — nothing to check"
+    exit 0
+fi
+
+echo "[pre-commit] cargo fmt --check"
+if ! cargo fmt --all --check; then
+    echo "[pre-commit] FAILED: formatting drift."
+    echo "            run: cargo fmt --all"
+    exit 1
+fi
+
+echo "[pre-commit] cargo clippy --workspace --all-targets -- -D warnings"
+if ! cargo clippy --workspace --all-targets -- -D warnings; then
+    echo "[pre-commit] FAILED: clippy errors."
+    echo "            acceptance gate is: cargo clippy --workspace --all-targets -- -D warnings"
+    exit 1
+fi
+
+echo "[pre-commit] OK"
