@@ -6,6 +6,9 @@
 *.db-shm
 .DS_Store
 .claude/
+# MCP server config stays at user scope (~/.mcp.json) — a project-local one would
+# carry machine-specific absolute paths into the repo.
+.mcp.json
 *.log
 .idea/
 .vscode/
