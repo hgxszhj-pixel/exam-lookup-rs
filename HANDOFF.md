@@ -447,6 +447,81 @@ cua-computer-use / js-reverse-mcp / camoufox-reverse / codegraph / **mempalace �
 真正可观的成本是**每次会话的启动延迟**(camoufox 那条是 `uv run`,要解析环境再起进程),
 挪走收益有限、却会让"要用时找不到"。→ **保持 user scope 不动**,只处理了真正坏掉的 mempalace。
 
+## 2026-12-06 末三:官方 mods 文档 + 7 个 mod 的审计 + claude-ready 评估
+
+**16. mod 是什么(官方文档 `code.claude.com/docs/zh-CN/plugins/mods/overview`)**
+
+Mod 是 Claude Code 的**原生功能**(终端需 v2.1.287+,Desktop v2.1.286+),一个 mod 就是一个插件,
+区别在于**跑在哪**:
+
+| | 在哪跑 | 形态 |
+|---|---|---|
+| 设置 hook / skill / statusline / MCP server | Claude Code **外部** | shell 命令、HTTP 请求、给 Claude 的文本 |
+| **mod** | Claude Code **内部** | JS/TS 事件处理函数 |
+
+所以 mod 能做外面做不了的事:画窗格与 prompt 上方的带状区域、**重绘 Claude Code 自己画的 UI**
+(改工具调用行的样式、加载指示器)、拦截工具调用与提示词、命令不经 Claude 回合直接跑自己的代码、
+多个 hook 之间共享数据(一个算、一个显示)。
+
+Anthropic 官方示例在 `anthropics/claude-code-playground` 的 `claude-code/mods`:
+**token-weather / blast-radius / replay-theater** —— 与 hamzafer 那套**同名**,
+说明那个项目就是照官方示例这一路做的。
+
+审计工具:`claude plugin validate <mod目录>` → 列出它处理哪些事件、调用了什么,
+**不运行它**就能看。
+
+**17. 本轮装的 7 个 mod 的 validate 结果**
+
+| mod | 处理的事件 | 起进程 | 联网 | 写 env |
+|---|---|---|---|---|
+| `secret-guard` | session.start / command.run / tool.call{Write,Edit,NotebookEdit,Bash} | ✅ gitleaks | ❌ | ❌ |
+| `blast-radius` | tool.call{Bash} + ui.render | ✅ 量影响面 | ❌ | ❌ |
+| `md-preview` | session.start / turn.* / tool.call / ui.render | ✅ 开 Chrome、gh | ⚠️ 只经 `gh`,**已关** | ❌ |
+| `context-bar` | session.start / turn.complete / session.compact / session.end / ui.render | ❌ | ❌ | ❌ |
+| `agent-radar` | session.start / agent.spawn / tool.call / turn.complete / ui.render | ✅ 看进程/文件 | ❌ | ❌ |
+| `where-am-i` | session.start / prompt.submit / turn.* / tool.call / ui.render | ❌ | ❌ | ❌ |
+| `cache-clock` | session.start / command.run | ✅ 只查 node 版本 | ❌ | ❌ |
+
+7 个里**没有一个直接发网络请求**;唯一可能外发的是 md-preview 经 `gh`(已关)。
+`where-am-i` 会调 `$.model.complete` 生成 `/where` 长摘要 → 花一次模型用量(不是每轮)。
+
+**18. ⚠️ mod 批准会绕过权限规则 —— 这台机器正好在暴露面上**
+
+官方《规则、hook 和 mod 之间的优先级》(`permissions.md#precedence-among-rules-hooks-and-mods`):
+
+- 内置守卫 `cc-plugin-sec-default` **默认只在**有托管设置 / `managed-mcp.json` /
+  团队或企业 `/login` 时加载。
+- 否则:**"mod 可以批准 PreToolUse hook 阻止的调用,以及 deny 规则拒绝的部分调用"**,
+  还能跳过来自 ask 规则的提示;**自动模式下 mod 批准的调用不经分类器检查**。
+- 文档明说:"不要依赖权限规则来阻止 mod 自身发起的工具调用"。
+
+本机实况:无 `/Library/Application Support/ClaudeCode/managed-settings.json`、无 managed-mcp.json、
+会话用 `ANTHROPIC_AUTH_TOKEN` + minimax base URL(**不是**团队/企业登录)→ **守卫未加载**。
+`claude plugin list` 的 built-in 只有 agents-md / plugin-authoring / privacy,没有 `cc-plugin-sec-default`。
+
+⇒ 推论:`blast-radius` 和 `secret-guard` 在这台机器上是**软保证不是硬边界** ——
+它们是"默认拦下 + UI 提示",但另一个 mod 就能批准它们本该拦下的调用。
+要硬边界只能靠 (a) 企业登录 + 托管设置,或 (b) 自己写 **settings 级 PreToolUse hook**
+(退出码 2 —— 文档明说阻止 hook 优先于 allow 规则),而不是靠 mod。
+
+**19. `claude-ready`(shifulegend/claude-ready)评估**
+
+- 168★(推文里写的 14 已过时),MIT,**2026-11-28 建仓、11-29 最后一次 push —— 只有一天历史**。
+- 安装脚本 `scripts/install.sh` **干净**:只 `mkdir`/`cp`/`ln` 一个 SKILL.md,无网络、无执行代码,支持 `--dry-run`。
+- SKILL.md 带 `disable-model-invocation: true` + **写文件前的审批闸**
+  (Phase 2 问 3~5 个问题后 STOP 等批准,Phase 3 只写批准过的文件、合并而非覆盖)。
+- 对本仓库的增量:
+  - ✅ **`permissions.allow` / `ask` / `deny`** —— 本机一条都没有,这是最大缺口
+  - ✅ `.env` 变体的 deny 规则(本机 settings.json 里有 live token)
+  - ✅ `permissions.ask` 的 `Bash(git push *)` —— 把"不 push main / 不 force-push"
+    从 CLAUDE.md 里的**建议**变成**闸门**
+  - ✅ `.gitignore` 补 `CLAUDE.local.md`(本仓库 .gitignore 确实没这条)
+  - ⚠️ **风险**:它要写 CLAUDE.md,"target under 80 lines",并把区域性约定搬进 `.claude/rules/`
+    —— 本仓库的 CLAUDE.md 是 172 行、10 条不变量 + 模块边界表,上一轮专门写的,
+    压到 80 行会删掉正是它要保留的东西。用它跑之前要明确回答"**不改 CLAUDE.md,只补 permissions**"。
+  - ⚠️ 它把权限写到**项目级** `.claude/settings.json`,但本仓库 `.gitignore` 忽略了 `.claude/`
+    → 要共享得改 .gitignore,或放到 user 级 `~/.claude/settings.json`
+
 ## 下次会话候选
 
 1. `git merge --ff-only worktree-init-claude-md` —— 把 CLAUDE.md + `docs/agents/*` +
@@ -470,6 +545,13 @@ cua-computer-use / js-reverse-mcp / camoufox-reverse / codegraph / **mempalace �
    加 statusLine 徽章,**跟 cache-clock 抢同一个槽位** → 建议让 cache-clock 占位
 7. 跑一次 `/cache-clock setup` 把缓存行接到 statusline 上;再跑 `/context` 看一次上下文构成
    —— 这两条是本轮装的 mod 里最直接能用的
+   ⚠️ 上面 2 / 6 / 7 这几步(worktree 会话改不了 `~/.claude`、`~/.config` 和共享 git config)
+   已收进 **`scripts/setup-agent-env.sh`**(幂等、支持 `--dry-run`、会备份 settings.json):
+   ```bash
+   sh scripts/setup-agent-env.sh --dry-run   # 先看会做什么
+   sh scripts/setup-agent-env.sh             # 再跑
+   ```
+   涵盖:ponytail mode off / cache-clock 接 statusline / 装 claude-ready / core.hooksPath
 8. ui-ux-pro-max 是**本地路径 marketplace**,不会自更新,GitHub 出新版要手动重装
 
 ## 验收命令
