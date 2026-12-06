@@ -19,6 +19,7 @@ cargo build --workspace
 cargo test  --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+cargo fmt --all --check    # 提交前门禁(.githooks/pre-commit 也跑这个)
 
 # 单个测试 / 单模块
 cargo test -p exam-engine rebuild_is_idempotent                        # 子串匹配
@@ -164,8 +165,12 @@ exam-cli (clap)   exam-app (Dioxus 0.7.9)
 
 ## 工作区现状
 
-- `main` 工作区当前有一批**未提交的 `cargo fmt --all` 纯格式化改动**(28 文件)。
-  处理之前先 `git diff -w` 确认无语义变化。
+- **pre-commit 门禁**:`.githooks/pre-commit` 跑 `cargo fmt --all --check` +
+  `cargo clippy --workspace --all-targets -- -D warnings`;没有 staged `.rs` 就跳过,`SKIP=1` 可绕过。
+  需在主 checkout 执行一次 `git config core.hooksPath .githooks` 才会生效
+  (全局 `core.hooksPath` 指向的 lefthook 二进制已失效,会打印 `Can't find lefthook in PATH` 后 exit 0)。
+- **目录级说明书**:根 `CLAUDE.md` 管跨 crate 的部分;`crates/exam-engine/CLAUDE.md` 只在改 engine 时
+  按需加载(engine 的模块边界 + 5 个坑)。新增 crate 时照这个模式加一份。
 - 分支:`main` / `audit-fix-2026-10-12`(PR #1,已 merge)/ `worktree-audit-fix-2026-11-04`。
   `audit-fix-2026-11-04` 分支上有 `rust-toolchain.toml`(pin `1.99.1`)+ CI workflow;`main` 上没有。
 - `.claude/` 与 `*.db` 都在 `.gitignore` 里,不要提交。
