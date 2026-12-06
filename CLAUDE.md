@@ -170,3 +170,22 @@ exam-cli (clap)   exam-app (Dioxus 0.7.9)
   `audit-fix-2026-11-04` 分支上有 `rust-toolchain.toml`(pin `1.99.1`)+ CI workflow;`main` 上没有。
 - `.claude/` 与 `*.db` 都在 `.gitignore` 里,不要提交。
 - 真实数据规模(用于判断性能与规模):21 banks / 1760 题 / 1278 cards,rebuild ≈ 0.37s。
+
+## Agent skills
+
+### Issue tracker
+
+工作票落在本地 Markdown(`.scratch/<feature>/`),不用 GitHub Issues —— 本机 `gh` 未认证。
+见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+五个角色沿用默认字符串(`needs-triage` / `needs-info` / `ready-for-agent` /
+`ready-for-human` / `wontfix`),以 ticket 文件顶部的 `Status:` 行记录。
+见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+单上下文(single-context):本 repo 的决策与术语载体是 `docs/architecture.md` +
+`docs/engine-design.md` + `docs/reports/R-0NN.md`(本 repo 的 ADR 层)。
+见 `docs/agents/domain.md`。
