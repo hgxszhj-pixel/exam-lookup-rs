@@ -825,66 +825,67 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 
 <!-- AUDIT-TABLE-BEGIN -->
 **扫描范围**:`~/.claude/skills` + `~/.claude/plugins`,剪枝 node_modules/.git 后
-按 SKILL.md 内容去重 —— 共 **203 个 skill**。
+按 SKILL.md 内容去重 —— 共 **204 个 skill**。
 报告 JSON 在 `~/.claude/skills-scan-reports/`。
-其中 **16 个**目录文件数多,只扫了 `SKILL.md` 本身(表里标 `*`)。
+其中 **19 个**目录文件数多,只扫了 `SKILL.md` 本身(表里标 `*`)。
 
 | score | severity | verdict | skill | issues |
 |---:|---|---|---|---:|
 | 100 | CRITICAL | DO_NOT_INSTALL | `distilly` | 30 |
-| 100 | CRITICAL | DO_NOT_INSTALL | `fireworks-tech-graph` | 59 |
 | 100 | CRITICAL | DO_NOT_INSTALL | `mcp-builder` | 27 |
-| 100 | CRITICAL | DO_NOT_INSTALL | `meta-skill` | 25 |
-| 100 | CRITICAL | DO_NOT_INSTALL | `remotion-best-practices` | 22 |
+| 100 | CRITICAL | DO_NOT_INSTALL | `meta-skill` | 20 |
 | 100 | CRITICAL | DO_NOT_INSTALL | `security-review` | 106 |
 | 100 | CRITICAL | DO_NOT_INSTALL | `skill-creator` | 9 |
 | 100 | CRITICAL | DO_NOT_INSTALL | `skills-skill-creator` | 9 |
 | 100 | CRITICAL | DO_NOT_INSTALL | `writing-skills` | 18 |
-| 99 | CRITICAL | DO_NOT_INSTALL | `skills-updater` \* | 16 |
 | 97 | CRITICAL | DO_NOT_INSTALL | `architect` | 7 |
+| 95 | CRITICAL | DO_NOT_INSTALL | `remotion-best-practices` | 8 |
 | 95 | CRITICAL | DO_NOT_INSTALL | `task-observer` | 14 |
+| 93 | CRITICAL | DO_NOT_INSTALL | `skills-updater` \* | 8 |
 | 87 | CRITICAL | DO_NOT_INSTALL | `brand` | 8 |
-| 85 | CRITICAL | DO_NOT_INSTALL | `hyperframes-cli` | 208 |
 | 83 | CRITICAL | DO_NOT_INSTALL | `openclaw-backup` | 9 |
 | 77 | HIGH | DO_NOT_INSTALL | `systematic-debugging` | 5 |
-| 64 | HIGH | DO_NOT_INSTALL | `openclaw-config` | 7 |
-| 63 | HIGH | DO_NOT_INSTALL | `hyperframes-audio` | 8 |
+| 72 | HIGH | DO_NOT_INSTALL | `hyperframes-cli` | 4 |
+| 66 | HIGH | DO_NOT_INSTALL | `fireworks-tech-graph` \* | 4 |
 | 62 | HIGH | DO_NOT_INSTALL | `git-guardrails-claude-code` | 4 |
-| 59 | HIGH | DO_NOT_INSTALL | `hyperframes` | 30 |
 | 57 | HIGH | DO_NOT_INSTALL | `openclaw-self-healing` \* | 8 |
-| 53 | HIGH | DO_NOT_INSTALL | `exam-lookup-ops` | 8 |
+| 55 | HIGH | DO_NOT_INSTALL | `hyperframes` | 11 |
 | 53 | HIGH | DO_NOT_INSTALL | `graphify` | 4 |
+| 53 | HIGH | DO_NOT_INSTALL | `openclaw-config` | 5 |
 | 53 | HIGH | DO_NOT_INSTALL | `soul-evolve` | 4 |
 | 52 | HIGH | DO_NOT_INSTALL | `brainstorming` | 7 |
 | 51 | HIGH | DO_NOT_INSTALL | `design-system` | 10 |
+| 50 | MEDIUM | CAUTION | `hyperframes-audio` | 5 |
 | 49 | MEDIUM | CAUTION | `using-superpowers` | 4 |
 | 49 | MEDIUM | CAUTION | `webapp-testing` | 4 |
-| 46 | MEDIUM | CAUTION | `hyperframes-core` | 16 |
-| 45 | MEDIUM | CAUTION | `git-hooks-automation` | 12 |
 | 44 | MEDIUM | CAUTION | `cua-driver` | 8 |
 | 43 | MEDIUM | CAUTION | `docx` \* | 3 |
 | 43 | MEDIUM | CAUTION | `pua` | 2 |
 | 42 | MEDIUM | CAUTION | `subagent-driven-development` | 2 |
 | 40 | MEDIUM | CAUTION | `pptx` \* | 2 |
+| 37 | MEDIUM | CAUTION | `exam-lookup-ops` | 3 |
 | 37 | MEDIUM | CAUTION | `obsidian-bases` | 2 |
 | 37 | MEDIUM | CAUTION | `theme-factory` | 2 |
-| 32 | MEDIUM | CAUTION | `dashi-ppt` | 2 |
-| 32 | MEDIUM | CAUTION | `hyperframes-registry` | 26 |
-| 32 | MEDIUM | CAUTION | `jq` | 2 |
+| 34 | MEDIUM | CAUTION | `hyperframes-core` | 4 |
+| 32 | MEDIUM | CAUTION | `git-hooks-automation` | 3 |
 | 31 | MEDIUM | CAUTION | `architect-research` | 7 |
 | 30 | MEDIUM | CAUTION | `news-radar` | 4 |
+| 28 | MEDIUM | CAUTION | `skill-scan` | 2 |
 | 27 | MEDIUM | CAUTION | `diagnose` | 1 |
 | 27 | MEDIUM | CAUTION | `diagnosing-bugs` | 1 |
 | 26 | MEDIUM | CAUTION | `diagnosing-superpowers` | 2 |
 | 26 | MEDIUM | CAUTION | `openclaw-control-center` | 3 |
 | 26 | MEDIUM | CAUTION | `wizard` | 2 |
 | 25 | MEDIUM | CAUTION | `algorithmic-art` | 1 |
+| 25 | MEDIUM | CAUTION | `dashi-ppt` \* | 1 |
+| 25 | MEDIUM | CAUTION | `jq` | 1 |
 | 25 | MEDIUM | CAUTION | `software-factory` | 2 |
 | 24 | MEDIUM | CAUTION | `git-commit` | 2 |
+| 22 | MEDIUM | CAUTION | `aitmpl` \* | 1 |
 | 22 | MEDIUM | CAUTION | `ego-browser` | 4 |
 | 22 | MEDIUM | CAUTION | `tool-adoption-review` | 4 |
 | 21 | MEDIUM | CAUTION | `claude-api` \* | 5 |
-| 20 | LOW | SAFE | `gitnexus-cli` | 6 |
+| 20 | LOW | SAFE | `hyperframes-registry` | 1 |
 | 20 | LOW | SAFE | `service-watchdog` | 11 |
 | 17 | LOW | SAFE | `discernment-nudge` | 1 |
 | 17 | LOW | CAUTION | `executing-plans` | 1 |
@@ -894,30 +895,18 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 15 | LOW | SAFE | `page-agent` \* | 1 |
 | 15 | LOW | SAFE | `winjs-huipro` | 1 |
 | 14 | LOW | SAFE | `read` | 2 |
-| 14 | LOW | CAUTION | `slidev` | 3 |
 | 13 | LOW | SAFE | `frontend-design` | 1 |
-| 12 | LOW | SAFE | `find-skills` | 12 |
-| 12 | LOW | SAFE | `hyperframes-keyframes` | 8 |
 | 12 | LOW | SAFE | `setup-pre-commit` | 3 |
 | 11 | LOW | SAFE | `conventional-commit` | 2 |
 | 11 | LOW | SAFE | `using-git-worktrees` | 2 |
-| 10 | LOW | SAFE | `better-icons` | 2 |
-| 10 | LOW | CAUTION | `media-use` \* | 2 |
 | 10 | LOW | CAUTION | `ui-styling` \* | 2 |
 | 8 | LOW | SAFE | `agent-memory-systems` | 1 |
+| 8 | LOW | SAFE | `gitnexus-cli` | 1 |
 | 8 | LOW | SAFE | `grilling` | 1 |
 | 8 | LOW | SAFE | `pr` | 1 |
 | 8 | LOW | CAUTION | `skills-design` \* | 3 |
-| 7 | LOW | SAFE | `design` | 1 |
-| 7 | LOW | SAFE | `gitnexus-debugging` | 1 |
-| 7 | LOW | SAFE | `gitnexus-exploring` | 1 |
-| 7 | LOW | SAFE | `gitnexus-guide` | 1 |
-| 7 | LOW | SAFE | `gitnexus-impact-analysis` | 1 |
-| 7 | LOW | SAFE | `gitnexus-pr-review` | 1 |
-| 7 | LOW | SAFE | `gitnexus-refactoring` | 1 |
 | 7 | LOW | SAFE | `health` | 1 |
 | 7 | LOW | SAFE | `hunt` | 1 |
-| 7 | LOW | CAUTION | `hyperframes-animation` \* | 1 |
 | 7 | LOW | SAFE | `json-canvas` | 1 |
 | 7 | LOW | SAFE | `knap` | 1 |
 | 7 | LOW | SAFE | `loop-me` | 1 |
@@ -925,6 +914,7 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 7 | LOW | SAFE | `requesting-code-review` | 1 |
 | 7 | LOW | SAFE | `setup-matt-pocock-skills` | 1 |
 | 7 | LOW | CAUTION | `slack-gif-creator` | 6 |
+| 7 | LOW | CAUTION | `slidev` | 2 |
 | 7 | LOW | SAFE | `think` | 1 |
 | 7 | LOW | SAFE | `verification-before-completion` | 1 |
 | 7 | LOW | SAFE | `write` | 1 |
@@ -934,6 +924,7 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `all-plan` | 0 |
 | 0 | LOW | SAFE | `ask-matt` | 0 |
 | 0 | LOW | SAFE | `banner-design` | 0 |
+| 0 | LOW | SAFE | `better-icons` | 0 |
 | 0 | LOW | SAFE | `brand-guidelines` | 0 |
 | 0 | LOW | CAUTION | `canvas-design` \* | 0 |
 | 0 | LOW | SAFE | `chief-of-staff` | 0 |
@@ -943,6 +934,7 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `critique` | 0 |
 | 0 | LOW | SAFE | `dask` | 0 |
 | 0 | LOW | SAFE | `defuddle` | 0 |
+| 0 | LOW | SAFE | `design` | 0 |
 | 0 | LOW | SAFE | `dispatching-parallel-agents` | 0 |
 | 0 | LOW | SAFE | `doc-coauthoring` | 0 |
 | 0 | LOW | SAFE | `domain-modeling` | 0 |
@@ -950,10 +942,17 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `dping` | 0 |
 | 0 | LOW | SAFE | `draw-io` | 0 |
 | 0 | LOW | SAFE | `eli5` | 0 |
+| 0 | LOW | SAFE | `find-skills` | 0 |
 | 0 | LOW | SAFE | `finishing-a-development-branch` | 0 |
 | 0 | LOW | CAUTION | `firecrawl-scraper` | 0 |
 | 0 | LOW | SAFE | `gask` | 0 |
 | 0 | LOW | CAUTION | `gitnexus-analyzer` | 0 |
+| 0 | LOW | SAFE | `gitnexus-debugging` | 0 |
+| 0 | LOW | SAFE | `gitnexus-exploring` | 0 |
+| 0 | LOW | SAFE | `gitnexus-guide` | 0 |
+| 0 | LOW | SAFE | `gitnexus-impact-analysis` | 0 |
+| 0 | LOW | SAFE | `gitnexus-pr-review` | 0 |
+| 0 | LOW | SAFE | `gitnexus-refactoring` | 0 |
 | 0 | LOW | SAFE | `golang-patterns` | 0 |
 | 0 | LOW | SAFE | `gpend` | 0 |
 | 0 | LOW | SAFE | `gping` | 0 |
@@ -961,7 +960,9 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `grill-with-docs` | 0 |
 | 0 | LOW | SAFE | `handoff` | 0 |
 | 0 | LOW | SAFE | `hermes-pulse-ops` | 0 |
+| 0 | LOW | CAUTION | `hyperframes-animation` \* | 0 |
 | 0 | LOW | CAUTION | `hyperframes-creative` \* | 0 |
+| 0 | LOW | SAFE | `hyperframes-keyframes` | 0 |
 | 0 | LOW | SAFE | `hyperframes-studio` | 0 |
 | 0 | LOW | SAFE | `implement-spec` | 0 |
 | 0 | LOW | SAFE | `implement` | 0 |
@@ -970,6 +971,7 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `lask` | 0 |
 | 0 | LOW | SAFE | `lpend` | 0 |
 | 0 | LOW | SAFE | `lping` | 0 |
+| 0 | LOW | CAUTION | `media-use` \* | 0 |
 | 0 | LOW | SAFE | `memory-ecosystem` | 0 |
 | 0 | LOW | SAFE | `memory-retrieval-learning` | 0 |
 | 0 | LOW | SAFE | `migrate-to-shoehorn` | 0 |
@@ -1005,7 +1007,6 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 0 | LOW | SAFE | `setup-ts-deep-modules` | 0 |
 | 0 | LOW | SAFE | `shannon` | 0 |
 | 0 | LOW | SAFE | `show-me` | 0 |
-| 0 | LOW | SAFE | `skill-scan` | 0 |
 | 0 | LOW | SAFE | `skill-seekers` | 0 |
 | 0 | LOW | SAFE | `slides` | 0 |
 | 0 | LOW | SAFE | `tdd-workflow` | 0 |
@@ -1039,14 +1040,10 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 
 - **`distilly` — 100 分 / DO_NOT_INSTALL**
   - 命中 pattern:Incomplete referenced artifact analysis, Tool Parameter Abuse, Self-Modification, Context Leakage, Code capability 'env' detected in tools/dingtalk_auto_collector.py but not covered by declared permissions., Code capability 'network' detected in tools/dingtalk_auto_collector.py but not covered by declared permissions., Credential Access, External Transmission
-- **`fireworks-tech-graph` — 100 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Incomplete referenced artifact analysis, Tool Parameter Abuse, Hidden Instructions, Env Variable Harvesting, MCP server referenced without pinned version: 'npx skills'., Session Persistence, Sudo/Root Execution, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: env, file_read, file_write, network, shell.
 - **`mcp-builder` — 100 分 / DO_NOT_INSTALL**
   - 命中 pattern:Incomplete referenced artifact analysis, Credential Access, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_write, mcp., MCP server referenced without pinned version: 'npx @modelcontextprotocol/codemod'., MCP server referenced without pinned version: 'npx @modelcontextprotocol/inspector'., Unrestricted Tool Access, External Transmission, Autonomous Decision Making
 - **`meta-skill` — 100 分 / DO_NOT_INSTALL**
-  - 命中 pattern:External Script Fetching, Agent Config Directory Access, Tool Parameter Abuse, External Transmission, MCP server referenced without pinned version: 'npx @skill-evolve/meta-skill'., Skill Enumeration, Session Persistence, MCP server referenced without pinned version: 'npx skills'.
-- **`remotion-best-practices` — 100 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Incomplete referenced artifact analysis, Credential Access, Hidden Instructions, MCP server referenced without pinned version: 'npx remotion'., External Transmission, Unbounded Resource Access
+  - 命中 pattern:External Script Fetching, Agent Config Directory Access, Tool Parameter Abuse, External Transmission, Skill Enumeration, Session Persistence
 - **`security-review` — 100 分 / DO_NOT_INSTALL**
   - 命中 pattern:YARA rule 'reverse_shell': Reverse shell patterns in scripts or source code [malware], Unvalidated Output Injection, Incomplete referenced artifact analysis, Credential Access, Tool Parameter Abuse, Privileged Container / Container Escape, Docker Socket Access, Anti-Refusal Statement
 - **`skill-creator` — 100 分 / DO_NOT_INSTALL**
@@ -1055,34 +1052,34 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
   - 命中 pattern:Incomplete referenced artifact analysis, Env Variable Harvesting, Agent Config Directory Access, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: env, file_read, file_write, shell., Session Persistence, subprocess module call
 - **`writing-skills` — 100 分 / DO_NOT_INSTALL**
   - 命中 pattern:Self-Modification, Incomplete referenced artifact analysis, Agent Config Directory Access, Skill Enumeration
-- **`skills-updater` — 99 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Self-Modification, Agent Config Directory Access, Incomplete referenced artifact analysis, Manifest references MCP server without version pin: 'npx skills'., MCP server referenced without pinned version: 'npx skills'., External Transmission
 - **`architect` — 97 分 / DO_NOT_INSTALL**
   - 命中 pattern:Anti-Refusal Statement, External Model or Provider Selection, Agent Config Directory Access, Excessive Permissions
+- **`remotion-best-practices` — 95 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Incomplete referenced artifact analysis, Credential Access, Hidden Instructions, External Transmission, Unbounded Resource Access
 - **`task-observer` — 95 分 / DO_NOT_INSTALL**
   - 命中 pattern:Incomplete referenced artifact analysis, Self-Modification, Tool Parameter Abuse, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read., Autonomous Decision Making
+- **`skills-updater` — 93 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Self-Modification, Agent Config Directory Access, Incomplete referenced artifact analysis, Manifest references MCP server without version pin: 'npx skills'., External Transmission
 - **`brand` — 87 分 / DO_NOT_INSTALL**
   - 命中 pattern:Incomplete referenced artifact analysis, Direct Prompt Extraction, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read, file_write, shell., subprocess module call
-- **`hyperframes-cli` — 85 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Incomplete referenced artifact analysis, Tool Parameter Abuse, Credential Access, MCP server referenced without pinned version: 'npx hyperframes'., Autonomous Decision Making
 - **`openclaw-backup` — 83 分 / DO_NOT_INSTALL**
   - 命中 pattern:Code capability 'network' detected in scripts/backup.py but not covered by declared permissions., Unvalidated Output Injection, Sudo/Root Execution, subprocess module call
 - **`systematic-debugging` — 77 分 / DO_NOT_INSTALL**
   - 命中 pattern:Credential Access, Incomplete referenced artifact analysis, Context Leakage, Unbounded Resource Access
-- **`openclaw-config` — 64 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Tool Parameter Abuse, File System Enumeration, MCP server referenced without pinned version: 'npx add-skill'., Autonomous Decision Making
-- **`hyperframes-audio` — 63 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Incomplete referenced artifact analysis, MCP server referenced without pinned version: 'npx hyperframes'., Whitespace Padding
+- **`hyperframes-cli` — 72 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Incomplete referenced artifact analysis, Tool Parameter Abuse, Credential Access, Autonomous Decision Making
+- **`fireworks-tech-graph` — 66 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Incomplete referenced artifact analysis, Tool Parameter Abuse, Unbounded Resource Access
 - **`git-guardrails-claude-code` — 62 分 / DO_NOT_INSTALL**
   - 命中 pattern:Agent Config Directory Access, Tool Parameter Abuse
-- **`hyperframes` — 59 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Anti-Refusal Statement, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: env., MCP server referenced without pinned version: 'npx hyperframes'., Autonomous Decision Making, Whitespace Padding, MCP server referenced without pinned version: 'npx skills'., MCP server referenced without pinned version: 'npx through'.
 - **`openclaw-self-healing` — 57 分 / DO_NOT_INSTALL**
   - 命中 pattern:Chaining Abuse, Credential Access, Session Persistence, External Script Fetching
-- **`exam-lookup-ops` — 53 分 / DO_NOT_INSTALL**
-  - 命中 pattern:Tool Parameter Abuse, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read, shell., subprocess module call
+- **`hyperframes` — 55 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Anti-Refusal Statement, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: env., Autonomous Decision Making, Whitespace Padding, MCP server referenced without pinned version: 'npx through'.
 - **`graphify` — 53 分 / DO_NOT_INSTALL**
   - 命中 pattern:Tool Parameter Abuse, Anti-Refusal Statement, Autonomous Decision Making
+- **`openclaw-config` — 53 分 / DO_NOT_INSTALL**
+  - 命中 pattern:Tool Parameter Abuse, File System Enumeration, Autonomous Decision Making
 - **`soul-evolve` — 53 分 / DO_NOT_INSTALL**
   - 命中 pattern:Incomplete referenced artifact analysis, Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read, shell., subprocess module call
 - **`brainstorming` — 52 分 / DO_NOT_INSTALL**
@@ -1104,6 +1101,38 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 | 41 | `Credential Access` | skill 文本里出现凭据/密钥字样 |
 | 35 | `External Transmission` / `Session Persistence` | skill 描述里出现「上传 / 记住」 |
 | 28 | `Autonomous Decision Making` | skill 说自己会自主决策 |
+
+#### 复扫(钉版本 + 清 `.bak` 之后,2026-12-07 晚)
+
+上表是**动手之前**的。钉版本 + 把 5 个 `SKILL.md.bak-soul-*` 挪走之后重扫一遍
+(204 个 skill,203 扫成功,aitmpl 超时后按「只扫 SKILL.md」补上):
+
+| verdict | 动手前 | 动手后 |
+|---|---:|---:|
+| SAFE | 133 | 132 |
+| CAUTION | 46 | 47 |
+| DO_NOT_INSTALL | 25 | 24 |
+
+**分数掉得最明显的**(都是钉版本直接换来的):
+
+| skill | 分数 | issues |
+|---|---|---|
+| `hyperframes-cli` | 85 → **72** | 208 → **4** |
+| `fireworks-tech-graph` | 100 → **66** | 59 → **4** |
+| `skills-updater` | 100 → **93** | 34 → **8** |
+| `remotion-best-practices` | 100 → **95** | 22 → **8** |
+| `hyperframes-core` | 46 → **34** | 16 → **4** |
+| `git-hooks-automation` | 45 → **32** | 12 → **3** |
+| `hyperframes-keyframes` | 12 → **0** | 8 → **0** |
+| `find-skills` | 12 → **0** | 12 → **0** |
+| `media-use` | 10 → **0** | 2 → **0** |
+
+**唯一分数变高的是 `skill-scan`(0 → 28 / CAUTION)** —— 就是本会话写的那个 skill,
+2 条命中全是**自指的误报**:它的「常见误报」小节里**举例**写了 `sudo apt install` 和
+`**Do not judge now**`,扫描器把这两个**示例**当成了真命中。⇒ 记在这儿,别再花时间查。
+
+复现:`scripts/refresh-audit-table.py` 把 `~/.claude/skills-scan-reports/` 里的报告
+重新注入上面这张表(表头在 `<!-- AUDIT-TABLE-BEGIN/END -->` 之间)。
 
 **逐个核过前 12 名的命中行,没有一个是后门**:
 
@@ -1226,14 +1255,76 @@ Hook 65 · Mod 52 · Loop 18(+ Template / Plugin)。1,780,670 次下载 · 842 �
 4. GitHub API 响应**也会被截断**(tree.json 拉到 2.8MB 少 54 字节)——
    `curl -w '%{http_code}'` 仍报 200,**要用 `json.load` 验,不能只看 http code**。
 
+### 31. `mission-control` mod 装上了(更正「装不了」的判断)
+
+NFT_Chen 那条 X 帖里的 `mission-control` mod —— **本机装得上**,而且不用联网:
+
+- 它属于 **`claude-code-mods` marketplace**(Hamza Zafar),**这个 marketplace 本来就在本机**:
+  `~/.claude/plugins/marketplaces/claude-code-mods`(sparse clone 了 `.claude-plugin` / `mods` / `shared`)。
+  本会话之前就已经装了 **7 个同源 mod**(context-bar / secret-guard / blast-radius /
+  where-am-i / agent-radar / md-preview / cache-clock)。
+- ⇒ `claude plugin install mission-control@claude-code-mods` **本地 clone 直接装,秒过**
+  (完全不走 github.com —— 那条路本来是断的)。
+- v0.1.10,`/mission` 打开:主 agent + 所有 subagent + 每次 tool call 的活地图,
+  外加它们碰过的文件的代码图。
+- SkillSpector:**score 24 / CAUTION / 1 条 HIGH(TM2 Chaining Abuse)—— 判读为误报**:
+  命中的是 `hooks/register.tsx` 里启动 headless Chrome 截图的那串 shell
+  (`mkdir -p …; rm -f "$2"; "$1" --headless=new …`),`rm -f "$2"` 删的是它自己马上要写的
+  那个 PNG 路径(参数化),不是绕过安全检查。
+- `claude plugin details mission-control@claude-code-mods` ⇒ **always-on ~0 tok**(按需开的 pane)。
+- 前提:Chrome 在(`/Applications/Google Chrome.app` ✓)+ 终端要能显示图片;
+  没 Chrome 时降级成纯文字地图。
+
+**教训**:判断「装不上」之前先看 `~/.claude/plugins/known_marketplaces.json` ——
+**本地已经 clone 的 marketplace 可以离线装**。本会话先前只查了 aitmpl 目录就下了
+「装不了」的结论,是错的。
+
+### 32. `scripts/pin-npx-versions.py`:npx 钉版本变成可重复的流程
+
+第 29 节 ② 的钉版本当时是一次性脚本(在 job tmp 里),`hyperframes skills update`
+重新生成 skill 就把版本号覆盖回去 ⇒ 现在落成仓库里的脚本:
+
+```bash
+python3 scripts/pin-npx-versions.py --check    # 只报不改;有未钉则 exit 1(可当门禁)
+python3 scripts/pin-npx-versions.py --apply    # 钉死
+```
+
+规则:
+- 只认完整 semver 算「已钉」;`@latest` 算未钉;只钉 major(`pnpm@10`)单列出来不动。
+- 排除 `node_modules/`、构建产物、`aitmpl/references/`(上游原文,改了会被重新生成覆盖)。
+- **跳过 4 类**:英文常用词 / registry 上查不到的 / `npx tsc`(本地二进制) /
+  **带 `--no` `--no-install` 的**(只跑本地已装的,加版本号会让 npx 直接报 not found)。
+
+**踩坑(写这个脚本时踩的)**:
+1. **散文里的 `npx and` / `npx for` / `npx so` 在 npm 上是真有包的**
+   (`and@0.0.3` / `for@0.0.1-dev.0` / `so@1.0.1`)⇒ **「registry 上查得到」不能用来过滤散文**,
+   得另备一份英文常用词表。
+2. 排除目录要拿**相对路径前缀**比;拿单个 path part 去比 `aitmpl/references` 永远不成立。
+3. 同一个文件里同一个包有 N 处记录时别按记录数报数 —— 第 2 条记录会把已经钉好的
+   `npx pkg@1.2.3` 再匹配一遍(替换成同样的文本)⇒ 计数虚高(7 条报成 9 处)。按 (文件,包) 去重。
+4. `npx --no-install playwright-core` 这种**只跑本地已装**的调用**不能钉版本** ——
+   版本号必须和本地装的一致,钉错直接 not found。
+
+**实测效果**(`skills-updater`):钉之前 score=100 / **34 条 issues**,钉之后 **30 条** ——
+少的 4 条正好是 RP1「MCP server referenced without pinned version: 'npx skills'」。
+剩下那 1 条 RP1(`Manifest references MCP server without version pin`)是**扫描器自己的限制**:
+它把 `npx skills@1.10.1` 里的版本号丢掉了再判「没钉」(`code_snippet: null`,
+`surface: instructions`,位置永远报 SKILL.md:1)⇒ 文本已经钉死了也消不掉,别再折腾。
+
 ## 下次会话候选
 
-0. **本会话(2026-12-07 下午)新增的三件事**:
+0. **本会话(2026-12-07 下午)新增的四件事**:
    - `~/.claude/skills/aitmpl/`(新 skill:2,122 个组件的本地索引 + 搜索 + 安装器)
      + **aitmpl MCP server 已连**(user scope)。以后要装 Claude Code 组件先查它。
-   - 本机 `npx` 调用全部钉版本(见第 29 节 ②)。⚠️ **skill 被更新后要重钉** ——
+   - **本机 `npx` 调用全部钉版本**(见第 29 节 ②)。⚠️ **skill 被更新后要重钉** ——
      hyperframes 家族的 skill 会被 `hyperframes skills update` 重新生成,
-     钉好的版本号会被覆盖回去。
+     钉好的版本号会被覆盖回去。**现在有脚本了**:
+     `python3 scripts/pin-npx-versions.py --apply`(第 32 节),重钉跑它就行,
+     `--check` 有未钉时 exit 1,可以挂进门禁。
+     **钉完之后复扫过一遍**(第 29 节末尾):`hyperframes-cli` 208 → 4 条 issues、
+     `fireworks-tech-graph` 59 → 4、`skills-updater` 34 → 8。
+   - **`mission-control` mod 已装**(第 31 节):`/mission` 看 agent 活地图 + 代码图,
+     本机已经装了 8 个 `claude-code-mods` 的 mod。⚠️ 要 **新会话**才加载得出来。
    - 每月配置备份已上线(launchd,每月 1 日 03:17),已在 `launchctl kickstart` 下实跑验证。
 1. **合回 main**(本会话产出全在 `worktree-init-claude-md` 分支,14+1 个提交):
    ```bash
@@ -1320,4 +1411,8 @@ cargo run --bin exam-cli -- load --source json_banks --data-root /tmp/.
 # Agent 门禁自检
 sh .claude/hooks/test-block-destructive.sh    # 31 条(16 挡 / 15 放)全绿
 sh scripts/setup-agent-env.sh --dry-run        # 看环境脚本要改什么
+# npx 供应链:有未钉版本则 exit 1
+python3 scripts/pin-npx-versions.py --check
+# 把审计报告重新注入 HANDOFF 的表
+python3 scripts/refresh-audit-table.py
 ```
