@@ -74,8 +74,11 @@ docs/agents/domain.md                 — 领域文档消费规则(单上下文)
 .claude/hooks/test-block-destructive.sh — 该 hook 的测试表(31 条)
 .githooks/pre-commit                  — 提交门禁(cargo fmt --check + clippy -D warnings)
 scripts/setup-agent-env.sh            — 一键补齐本机 agent 环境(6 步,幂等,--dry-run)
-scripts/install-skill-supplychain.sh  — 装 SkillSpector + Skill Seekers + 写 2 个 skill + 审计本机 skill(⚠️ 未执行)
+scripts/install-skill-supplychain.sh  — 装 SkillSpector + Skill Seekers + 写 2 个 skill + 审计本机 skill
 scripts/mcp-scope-reverse.sh           — 把 3 个逆向 MCP 挪到逆向目录 local scope(待选项,第 25 节建议先别跑)
+scripts/backup-claude-config.sh       — 每月备份 Claude Code 配置到 develop_software(日期时间戳目录,launchd 定时)
+scripts/refresh-aitmpl-catalog.sh     — 重新拉 aitmpl.com 目录,生成本地索引(给 ~/.claude/skills/aitmpl)
+scripts/aitmpl_install.py              — 装 aitmpl 组件(绕开本机不通的 raw.githubusercontent.com)
 ```
 
 ## 2026-10-26 平台培训文档清单（新增资料源）
@@ -1146,8 +1149,92 @@ Auto-mode 安全检查服务不可用时(第 26 节),实测**放行的命令首�
 要么**换目录名**(新包名 = 新缓存键),要么 `uv cache prune`。`--reinstall` 对
 `uv tool run` 无效(它会明确说 "Tools cannot be reinstalled via uv tool run")。
 
+### 29. 审计结果的「动手项」已执行
+
+**① 清掉 exam-lookup-ops 的 5 个旧备份**(不是删,是挪到
+`~/.claude/skills/.stale-backups/exam-lookup-ops/`,月度快照里也有一份)。
+`SKILL.md.bak-soul-2026 1028~1030` 五份(8-16KB),当前 `SKILL.md`(11-13,18KB)更新。
+⇒ 重扫:**53 / DO_NOT_INSTALL / HIGH / 8 条 → 37 / CAUTION / MEDIUM / 3 条**。
+
+**② 把 skill 里所有 `npx` 调用钉版本**。审计里 `npx` 未钉版本是最大的 pattern
+(272 条 `npx hyperframes`)。现在真实 skill 文件里(`node_modules` 与 aitmpl 索引除外)
+**全部钉死**:
+
+| 包 | 版本 | 处数 | 包 | 版本 | 处数 |
+|---|---|---:|---|---|---:|
+| claude-code-templates | 1.33.1 | 2126 | playwright | 1.65.2 | 106 |
+| hyperframes | 0.10.17 | 368 | skills | 1.10.1 | 38 |
+| remotion | 4.0.548 | 14 | gitnexus | 1.6.12 | 11 |
+| tsx | 4.23.15 | 22 | prettier | 3.10.2 | 9 |
+
+⇒ 重扫结果:**hyperframes-cli 85 → 72(208 条 issues → 4 条)**、
+hyperframes-registry 32 → 20、hyperframes 59 → 55、hyperframes-audio 63 → 50,
+「未钉版本」类 finding 基本清零。
+
+**踩坑(改 npx 时踩的)**:
+1. ⚠️ **perl 的替换串里 `@` 会被当数组插值** —— `s/npx $pkg\@$ver/` 里 `@$ver`
+   被解析成数组 `@ver`(空)⇒ 全部写成 `npx claude-code-templates.33.1`。
+   ⇒ **用 Python 做替换**,别用 perl。scoped 包(`@scope/pkg`)在 perl 里直接编译失败。
+2. ⚠️ **正则会把散文里的词当包名**:`npx and`、`npx for`、`npx so`、`npx tsc`
+   都误伤了。⇒ 替换后**逐个看上下文**再回退。
+3. ⚠️ **`npx tsc` 不能钉成 npm 的 `tsc` 包** —— 那是无关的废弃包,
+   `npx tsc` 指的是本地 typescript 的二进制。⇒ 保持 `npx tsc` 不动。
+4. ⚠️ **aitmpl 目录索引的 description 是上游原文**,钉版本时别改它
+   (改了就与 API 不一致)⇒ 改完重新生成索引。
+5. ⚠️ **`node_modules` 里的 `npx` 是别人的依赖**,钉了没意义还会被覆盖 ⇒ 排除掉。
+
+### 30. aitmpl.com:Claude Code 组件目录(2,122 个)
+
+`https://app.aitmpl.com` = **Claude Code Templates**,开源的 Claude Code 组件目录
+(仓库 `davila7/claude-code-templates`,npm 包 `claude-code-templates` v1.33.1)。
+
+**10 种类型**:Skill 1002 · Agent 424 · Command 288 · MCP 183 · Setting 90 ·
+Hook 65 · Mod 52 · Loop 18(+ Template / Plugin)。1,780,670 次下载 · 842 个已合并 PR。
+
+**本机已装好**:
+- `~/.claude/skills/aitmpl/` —— 新 skill:本地索引(2,122 条,离线可搜)+
+  `scripts/search.py` + `scripts/aitmpl_install.py`
+- **MCP server 已连**:`claude mcp add --transport http -s user aitmpl https://mcp.aitmpl.com/mcp`
+  (状态 ✔ Connected)⇒ 工具 `search_components` / `get_component` /
+  `get_install_command` / `list_categories`
+- 详细分析文档:`~/Downloads/aitmpl.com-分析.md`
+
+**目录自己就跑 SkillSpector**:2,122/2,122 个组件都带 `scan` 字段
+(tool=skillspector 2.12.0,severity,score)。「先扫后装」它替你做了一半。
+
+**⚠️ 本机到 GitHub 的连通性(踩坑重点)**:
+
+| 主机 | 本机结果 |
+|---|---|
+| `raw.githubusercontent.com` | **http=000,115s 无响应** |
+| `github.com` | **http=000** |
+| `api.github.com` | 200 ✓(但未认证 **60 次/小时**) |
+| `codeload.github.com` | 301/200 ✓(但下载**中途断**,gzip 校验失败;不支持 Range,无法续传) |
+| `www.aitmpl.com` | 200 ✓ 快 |
+
+⇒ **官方 CLI `npx claude-code-templates` 在本机装不了组件**:它从
+`raw.githubusercontent.com` 拉正文 ⇒ 实测 `Error installing skill: fetch failed`
+(181s 后失败)。**用自写的 `aitmpl_install.py`**:主文件走
+`www.aitmpl.com/component-content/<id>.json`(1.3s),附属文件走
+`api.github.com`(带 `~/.cache/aitmpl/` 本地缓存 + 撞限额时等 reset)。
+
+**踩坑**:
+1. `urllib` 拉 `www.aitmpl.com` 会 **403**(缺 User-Agent)⇒ 带上 UA。
+2. `api.github.com` 未认证 60 次/小时 ⇒ 装几个组件就撞满 ⇒ **必须本地缓存**。
+3. `codeload` 的 tarball 下到一半就断(两次分别 1MB / 3.9MB),`gzip -t` 报
+   `unexpected end of file`;`-C -` 续传无效(**不支持 Range**)。
+4. GitHub API 响应**也会被截断**(tree.json 拉到 2.8MB 少 54 字节)——
+   `curl -w '%{http_code}'` 仍报 200,**要用 `json.load` 验,不能只看 http code**。
+
 ## 下次会话候选
 
+0. **本会话(2026-12-07 下午)新增的三件事**:
+   - `~/.claude/skills/aitmpl/`(新 skill:2,122 个组件的本地索引 + 搜索 + 安装器)
+     + **aitmpl MCP server 已连**(user scope)。以后要装 Claude Code 组件先查它。
+   - 本机 `npx` 调用全部钉版本(见第 29 节 ②)。⚠️ **skill 被更新后要重钉** ——
+     hyperframes 家族的 skill 会被 `hyperframes skills update` 重新生成,
+     钉好的版本号会被覆盖回去。
+   - 每月配置备份已上线(launchd,每月 1 日 03:17),已在 `launchctl kickstart` 下实跑验证。
 1. **合回 main**(本会话产出全在 `worktree-init-claude-md` 分支,14+1 个提交):
    ```bash
    cd /Users/hgxszhj/develop_software/exam-lookup-rs
@@ -1173,6 +1260,7 @@ Auto-mode 安全检查服务不可用时(第 26 节),实测**放行的命令首�
    ⚠️ **mempalace MCP 的修复也要新会话才生效**:`~/.mcp.json` 已把 command 从
    `/Users/hgxszhj/.pyenv/shims/python3` 换成 `~/.local/share/uv/tools/mempalace/bin/python`,
    但 MCP 配置在会话启动时就快照了,当前会话报的 ENOENT 是旧路径。
+   ⚠️ **aitmpl MCP server 也是新会话才可用**(本会话是在会话中途加的)。
 4. **权限已经配好,不用再动**:
    - 项目级 `.claude/settings.json` 已放 allow(`cargo test/build/clippy/fmt/run/doc/bench`、
      `git status/log/diff/show/branch`、`rg`)、ask(`git push *`)、deny(force push /
