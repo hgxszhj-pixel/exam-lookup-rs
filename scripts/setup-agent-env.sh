@@ -3,7 +3,7 @@
 #
 # WHY THIS EXISTS: a worktree-isolated agent session cannot write to ~/.claude,
 # ~/.config or the shared git config — the harness sandbox refuses it. So the
-# three remaining setup steps live here instead, where they are reviewable,
+# remaining setup steps live here instead, where they are reviewable,
 # version-controlled and re-runnable.
 #
 # It is idempotent: every step checks the current state first and reports
@@ -128,6 +128,44 @@ else
   run mv "$TMPF" "$SETTINGS"
   run chmod 600 "$SETTINGS"
   note "worktree.baseRef -> head (new worktrees branch from local HEAD, not origin's default)"
+fi
+
+say "== 6. ui-ux-pro-max marketplace: 挪出临时 job 目录 =="
+# 这台机器上 ui-ux-pro-max-skill 是用「本地路径 marketplace」装的,路径指向
+# ~/.claude/jobs/<job-id>/tmp/... —— job 一结束目录就被清掉,marketplace 指向空气,
+# 插件的 skills 会加载失败(claude plugin list 显示 "Read from:" 那个临时路径)。
+# 插件本体在 plugins/cache/ 里是完整且持久的副本,只有 marketplace 的 source 路径会失效。
+# 修法:从 cache 复制一份到 plugins/marketplaces/,再把 known_marketplaces.json 指过去。
+MK="$CFG/plugins/known_marketplaces.json"
+DEST="$CFG/plugins/marketplaces/ui-ux-pro-max-skill"
+CACHE="$CFG/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.15.0"
+
+if [ ! -f "$MK" ]; then
+  note "SKIP: $MK not found"
+elif [ ! -d "$CACHE" ]; then
+  note "SKIP: plugin cache $CACHE not found"
+else
+  CUR=$(jq -r '.["ui-ux-pro-max-skill"].installLocation // ""' "$MK")
+  if [ "$CUR" = "$DEST" ]; then
+    note "already at $DEST"
+  else
+    note "current marketplace path: ${CUR:-<none>}"
+    run mkdir -p "$DEST"
+    run sh -c "cp -R '$CACHE/.' '$DEST/'"
+    TMPF=$(mktemp)
+    if jq --arg p "$DEST" '
+      .["ui-ux-pro-max-skill"] = ((.["ui-ux-pro-max-skill"] // {})
+        | .source = ((.source // {}) + {path: $p})
+        | .installLocation = $p)
+    ' "$MK" > "$TMPF"; then
+      run mv "$TMPF" "$MK"
+      rm -f "$TMPF"
+      note "marketplace -> $DEST"
+    else
+      rm -f "$TMPF"
+      note "SKIP: jq failed on $MK — $MK left untouched"
+    fi
+  fi
 fi
 
 say "== done =="
