@@ -17,3 +17,6 @@
 *.log
 .idea/
 .vscode/
+# python 字节码:scripts/ 下有 .py 工具,py_compile 会在旁边留 __pycache__/
+__pycache__/
+*.py[cod]
