@@ -142,6 +142,11 @@ exam-cli (clap)   exam-app (Dioxus 0.7.9)
    `diff` 看补丁与受影响的调用方)。价值不在于更便宜(本机三个模型档位是同一个),而在于**它不带你那份假设**;
    用 `superpowers:dispatching-parallel-agents` 起。
 3. **宣布完成之前** → 说清楚**哪些检查过了、哪些还没验**。门禁是上面那四条命令,不是"看着对"。
+4. **上下文快满时,写 `HANDOFF.md` 再 `/clear`,不要 `/compact`。** 把当前阶段、已改文件、
+   验收命令的输出、下一步写进 `HANDOFF.md`,然后开新会话接着干 —— harness 压缩会丢细节,
+   模型自己写的文件不会。思路同 MSRA 的 Freehand(让模型自己维护 `transcript.json`)。
+5. **跑全量 `cargo` 命令时显式给足 Bash timeout。** `cargo test --workspace` /
+   `cargo bench --bench perf` 常撞默认上限,整轮白烧 —— 调用时显式带 `timeout: 600000`。
 
 原始形态是 Claude Code 的 `--advisor`(顾问读完整对话,含失败的尝试与工具结果);本机用不了
 (`ANTHROPIC_BASE_URL` 指向 minimaxi 网关,而 advisor 是 Anthropic 服务端的 server tool;且顾问须不低于主模型,
