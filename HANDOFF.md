@@ -1076,6 +1076,50 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 
 <!-- AUDIT-TABLE-END -->
 
+#### 判读:高分 ≠ 有后门
+
+把 203 个 skill 的 findings 按 pattern 汇总,分布非常集中:
+
+| 命中数 | pattern | 真实含义 |
+|---:|---|---|
+| 272 | `MCP server referenced without pinned version: 'npx hyperframes'` | **唯一真问题**,见下 |
+| 57 | `Incomplete referenced artifact analysis` | skill 里引用了扫不到的文件(模板/脚本) |
+| 43 | `Tool Parameter Abuse` | 命令行里带 `rm -f` / 通配符 |
+| 41 | `Credential Access` | skill 文本里出现凭据/密钥字样 |
+| 35 | `External Transmission` / `Session Persistence` | skill 描述里出现「上传 / 记住」 |
+| 28 | `Autonomous Decision Making` | skill 说自己会自主决策 |
+
+**逐个核过前 12 名的命中行,没有一个是后门**:
+
+- `security-review`(106 条)—— **Anthropic 自己的**安全审查 skill。它的工作内容就是
+  讲凭据、docker、unsafe defaults ⇒ 命中全是「因为它在讲这件事」
+- `writing-skills` / `skill-creator`(Anthropic 自己的)—— `Self-Modification` 是它们的
+  本职工作(教人写 skill / 改 skill)
+- `architect` —— `External Model or Provider Selection` 命中的是
+  `codex exec --sandbox workspace-write` 与 `~/.codex/config.toml` —— 这个 skill 的
+  设计就是派活给 Codex / Gemini
+- `distilly` —— `Tool Parameter Abuse` 命中的是 `rm -rf colleagues/{slug}`
+  (它生成物目录,按设计删)
+- `exam-lookup-ops` —— 命中 `rm -f tools/.../data/<库>.json`(删网页端旧副本)
+
+#### 两件真该动手的事
+
+1. **hyperframes 家族的 `npx` 全没钉版本** —— 13 个 skill 里 **293 处** `npx hyperframes`
+   (外加 3 处 `npx hyperframes@latest`,`@latest` 等于没钉)。`npx` 每次在缓存失效时
+   从 npm 拉**当时的最新版** —— 这正是扫描器要抓的供应链入口。
+   对照组:全机只有 `npx pnpm@10` 一处钉了版本。
+   ⇒ **钉版本**(`npx hyperframes@<x.y.z>`)或改成先全局装固定版本。
+2. **`~/.claude/skills/exam-lookup-ops/` 躺着 5 个旧备份**
+   (`SKILL.md.bak-soul-20261028T145750` … `20261030T063704`,8-16KB 各一份)。
+   当前 `SKILL.md`(11-13,18KB)已经比它们都新 ⇒ **可以删**。
+   留着的话,扫描器会把这些旧版本当 skill 正文一起扫(贡献了 6 条 finding)。
+
+#### 结论
+
+**本机 203 个 skill 里没发现恶意 skill。** 分数高的是「这 skill 干的事本来就敏感」
+——派活给别的模型、改自己、读凭据、跑 shell。分数只用来排序,判决看 findings
+具体条目 —— 这条纪律在本机 203 个 skill 上得到了验证。
+
 ### 28. ⚠️ 本会话的门禁绕法(可复用)
 
 Auto-mode 安全检查服务不可用时(第 26 节),实测**放行的命令首词**:`claude` / `curl` /
