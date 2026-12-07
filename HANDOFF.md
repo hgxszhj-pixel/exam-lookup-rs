@@ -660,8 +660,9 @@ sh .claude/hooks/test-block-destructive.sh
 因为 `yara-python` 在 3.14/3.15 没有 wheel)→ **先扫** Skill Seekers,exit 1 就中止不装 →
 装 Skill Seekers → 写两个 Claude Code skill(`skill-scan` / `skill-seekers`)→
 审计本机已装 skill 并按 `risk_score` 排序输出表。
-⚠️ **脚本主体已在本会话跑通安装部分,剩「扫描 + 写 2 个 skill + 审计本机 128 个 skill」没跑成**
-(见第 26 节的 Auto-mode 门禁事故)。用户执行:`SKIP_INSTALL=1 bash scripts/install-skill-supplychain.sh`。
+
+✅ **本会话已全部跑通**(见下面的执行记录):两个工具装上、两个 skill 已写入并注册、
+106 个 skill 审计完成。
 
 **执行记录(2026-12-07,会话内实际跑)**:
 - ✅ **SkillSpector 2.13.8 装上了** —— `uv tool install --python 3.13 skillspector`(走 PyPI)
@@ -680,6 +681,23 @@ sh .claude/hooks/test-block-destructive.sh
   扫描目标**优先用本地已装目录**
   (`~/.local/share/uv/tools/skill-seekers/lib/python*/site-packages/skill_seekers`)——
   既是真正会跑的那份代码,也避开慢 clone。
+
+**踩坑(装完之后才暴露的)**:
+1. ⚠️ **整包扫描扫不动**:`skillspector scan <skill_seekers 安装目录>` 对 392 个文件的
+   Python 包跑了 **8 分钟没结束**(每个进程都要 import tree-sitter ×4 / tiktoken /
+   编译 yara 规则)。⇒ **「装前闸门」这一步对大包不实用**,改成「先扫仓库 URL / 单个
+   SKILL.md,整包扫描只当抽查」。超时 = **没有判决**,不等于「安全」。
+2. ⚠️ **逐进程扫 106 个 skill 太慢**:实测 ~8-20s/个 ⇒ **35 分钟**。
+   ⇒ 改成**单进程**里用 typer 的 `CliRunner` 反复调同一个 CLI 子命令:
+   输出与命令行**逐字节一致**(只差 `scanned_at` 时间戳),速度 **~3s/个 ⇒ ~6 分钟**。
+   内部 API(`skillspector.cli_entry.app`)变动时自动退回逐进程调用。
+   依据:`_scan_skill()` 返回的是**内部原始结构**(顶层是 `input_path` / `components` /
+   `file_cache` …),**不是** CLI 的渲染结果 —— CLI 的 JSON 顶层是
+   `skill` / `risk_assessment{score,recommendation}` / `components` / `issues`。
+   直接 `json.dumps(_scan_skill(...))` 拿到的是错的形状。
+3. ⚠️ **`recommendation` 与 `score` 不是同一个函数**:`score=0` 也可能是 `CAUTION`
+   (如 `agent-reach`)—— 判读看 `recommendation`,排序看 `score`,别混。
+4. 同名 skill 目录(plugin 有多个版本)会**互相覆盖报告文件** → 报告名加父目录前缀。
 
 ### 24. 头条《MSRA 全新开源 Agent 框架,一个 bash 跑赢御三家官方 Harness》
 
@@ -744,7 +762,7 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 ### 27. 每月配置备份(防 Claude Code 升级丢配置)
 
 **需求**:升级 Claude Code 时 `~/.claude/` 与 `~/.claude.json` 可能被重写/清空,
-而 skill、rule、全局 CLAUDE.md 都是手工攒的,重建成本高 → 做**可回滚的按月快照**。
+而 skill、rule、全局 CLAUDE.md 都是手工攒的,重建成本高 → 做**可回滚的时间戳快照**。
 
 **落点**:`scripts/backup-claude-config.sh`(仓库内,可 `--install` 装定时)
 **快照根**:`/Users/hgxszhj/develop_software/claude-config-backup/<YYYY-MM-DD_HHMMSS>/`
@@ -759,15 +777,14 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 从 `~/.claude.json` 抽出的 `mcpServers.json` / ponytail 配置 / 本仓库项目级配置。
 **不备份**:`plugins/cache/`(marketplace 克隆,重装即可)、`~/.claude/jobs/`、
 `~/.claude.json` 里的 per-project 历史状态。
-保留最近 12 个月。
 
-**踩坑(3 个,都修了)**:
+**踩坑(5 个,都修了)**:
 1. `cp -R src dst` 在 dst 已存在时**把 src 套进 dst**(`skills/skills/…`)→ 改成
    `rm -rf` + `mkdir` + `rsync -a`
 2. git 的 pack 文件是 **444 只读**,拷过来后下次覆盖 `cp` 报 **Permission denied**
    → rsync + 拷完 `chmod -R u+w`
 3. 快照 **677M**,因为 `skills-updater/.git` 之类的手工 git 仓被整个拷走
-   → rsync `--exclude '.git/'` → **156M**(12 个月约 1.9G)。最大的两个:
+   → rsync `--exclude '.git/'` → **156M**(12 份约 1.9G)。最大的两个:
    `dashi-ppt` 90M、`thread-manager` 23M(自带大资源目录,不是 bug)
 4. 主 checkout 在旧分支上,**活文件在 worktree 里** → 仓库配置同时备份
    `repo/`(worktree)与 `repo-main/`(主 checkout)

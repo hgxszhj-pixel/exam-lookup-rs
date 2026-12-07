@@ -183,16 +183,138 @@ echo "   $SKILLS_DIR/skill-seekers/SKILL.md"
 # ------------------------------------------------------------ 审计本机已装的 skill
 # 逐个扫:skillspector 的 --recursive 模式有「聚合安全上限」,
 # 106 个 skill 的树只扫了 12 个就停(94 个 unscanned)——递归模式在这里没用。
+#
+# 逐个调 CLI 会跑 N 次进程,每次重新 import(tree-sitter ×4 / tiktoken / yara 规则编译)
+# —— 实测 ~8-20s/个,合计 35 分钟。改成**一个进程**里用 typer 的 CliRunner
+# 反复调同一个 CLI 子命令:输出与命令行逐字节一致(只差 scanned_at 时间戳),
+# 速度 ~3s/个。内部 API 变动时自动退回逐进程调用。
+#
+# 四个必要的细节:
+# - **剪枝**:`node_modules` / `.git` 里也有 SKILL.md(playwright 的 trace viewer 就是)
+#   —— 全走一遍又慢又没意义。本机实测 301 个目录里有几十个是这种。
+# - **去重**:同一个 skill 的多份副本(plugins/cache 与 plugins/marketplaces 各一份)
+#   内容一样 → 只扫一份。
+# - **每个 skill 硬超时**:大 skill(dashi-ppt 90M)能把整轮拖死,超时记为「没扫成」。
+# - **可续跑**:已有报告的跳过,中断了直接重跑即可。
 mkdir -p "$REPORT_DIR"
-count=0
-while IFS= read -r sk; do
-  d="$(dirname "$sk")"
-  name="$(basename "$d")"
-  skillspector scan "$d" --no-llm -f json -o "$REPORT_DIR/$name.json" >/dev/null 2>&1 || true
-  count=$((count + 1))
-  [ $((count % 20)) -eq 0 ] && echo "  ...已扫 $count 个"
-done < <(find "$HOME/.claude/skills" "$HOME/.claude/plugins" -name SKILL.md -type f 2>/dev/null)
-echo "共扫 $count 个"
+SKILLSPECTOR_PY=""
+for c in "$HOME/.local/share/uv/tools/skillspector/bin/python" \
+         "$HOME/.local/share/uv/tools/skillspector/bin/python3"; do
+  [ -x "$c" ] && SKILLSPECTOR_PY="$c" && break
+done
+
+if [ -n "$SKILLSPECTOR_PY" ]; then
+  "$SKILLSPECTOR_PY" - "$HOME/.claude/skills" "$HOME/.claude/plugins" "$REPORT_DIR" <<'PY'
+import hashlib, json, os, pathlib, signal, sys, time
+
+skills_root, plugins_root, report_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+report_dir = pathlib.Path(report_dir)
+PER_SKILL_TIMEOUT = 120  # 秒
+FILE_LIMIT = 300          # 目录文件数超过这个 → 只扫 SKILL.md
+PRUNE = {"node_modules", ".git", "venv", ".venv", "dist", "build", "__pycache__", ".pytest_cache"}
+
+class ScanTimeout(Exception):
+    pass
+
+def _alarm(signum, frame):
+    raise ScanTimeout()
+
+signal.signal(signal.SIGALRM, _alarm)
+
+all_dirs = []
+for root in (skills_root, plugins_root):
+    p = pathlib.Path(root)
+    if p.is_dir():
+        for f in sorted(p.rglob("SKILL.md")):
+            if any(part in PRUNE for part in f.parts):
+                continue
+            all_dirs.append(f.parent)
+
+# 同内容只留一份(SKILL.md 的 sha256)
+seen_hash, dirs = {}, []
+for d in all_dirs:
+    try:
+        h = hashlib.sha256((d / "SKILL.md").read_bytes()).hexdigest()
+    except Exception:
+        h = f"<unreadable:{d}>"
+    if h in seen_hash:
+        continue
+    seen_hash[h] = d
+    dirs.append(d)
+
+# 同名目录 → 加父目录名区分,否则报告会互相覆盖
+names, keys = {}, {}
+for d in dirs:
+    n = names.get(d.name, 0)
+    names[d.name] = n + 1
+    keys[d] = d.name if n == 0 else f"{d.parent.name}-{d.name}"
+
+def scan_one(d, out):
+    """单进程调 CLI(快);拿不到就退回子进程调命令行。"""
+    signal.setitimer(signal.ITIMER_REAL, PER_SKILL_TIMEOUT)
+    try:
+        from typer.testing import CliRunner
+        from skillspector.cli_entry import app
+        # catch_exceptions=False:默认的 CliRunner 会把 SIGALRM 抛出的 ScanTimeout
+        # 当成普通异常吞掉 → 超时机制形同虚设(dashi-ppt 那种 90M 的能拖死整轮)
+        res = CliRunner(catch_exceptions=False).invoke(app, ["scan", str(d), "--no-llm", "-f", "json"])
+        body = res.output.strip()
+        if body:
+            json.loads(body)          # 确认是合法 JSON 再落盘
+            out.write_text(body, encoding="utf-8")
+            return True, ""
+        return False, "空输出"
+    except ScanTimeout:
+        return False, f"超时({PER_SKILL_TIMEOUT}s)"
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+def count_files(d):
+    try:
+        return sum(1 for p in d.rglob("*") if p.is_file())
+    except Exception:
+        return 0
+
+todo = [d for d in dirs if not (report_dir / f"{keys[d]}.json").is_file()]
+print(f"找到 {len(all_dirs)} 个目录 → 剪枝+去重后 {len(dirs)} 个,待扫 {len(todo)} 个", flush=True)
+t0 = time.time()
+fails, partial = [], []
+for i, d in enumerate(todo, 1):
+    # 目录太大(thread-manager 19k 文件 / dashi-ppt 2.9k / page-agent 1.3k)→
+    # 整目录扫要几分钟,只扫 SKILL.md 文件本身(工具支持 .md 目标),并标注「部分覆盖」
+    n = count_files(d)
+    target = d if n <= FILE_LIMIT else (d / "SKILL.md")
+    if n > FILE_LIMIT:
+        partial.append((keys[d], n))
+    good, why = scan_one(target, report_dir / f"{keys[d]}.json")
+    if not good:
+        fails.append((keys[d], why))
+        print(f"  [{i}] {keys[d]} → {why}", flush=True)
+    if i % 20 == 0:
+        print(f"  ...{i}/{len(todo)}({time.time()-t0:.0f}s)", flush=True)
+print(f"扫完 {len(todo)} 个,用时 {time.time()-t0:.0f}s,失败 {len(fails)} 个")
+for k, w in fails:
+    print(f"  - {k}: {w}")
+if partial:
+    print("部分覆盖(目录太大,只扫了 SKILL.md):")
+    for k, n in partial:
+        print(f"  - {k}({n} 个文件)")
+PY
+else
+  echo "(找不到 skillspector 的 python,退回逐进程调用)"
+  count=0
+  while IFS= read -r sk; do
+    case "$sk" in *node_modules*|*/.git/*) continue ;; esac
+    d="$(dirname "$sk")"
+    name="$(basename "$d")"
+    skillspector scan "$d" --no-llm -f json -o "$REPORT_DIR/$name.json" >/dev/null 2>&1 || true
+    count=$((count + 1))
+    [ $((count % 20)) -eq 0 ] && echo "  ...已扫 $count 个"
+  done < <(find "$HOME/.claude/skills" "$HOME/.claude/plugins" -name SKILL.md -type f 2>/dev/null)
+  echo "共扫 $count 个"
+fi
 
 python3 - "$REPORT_DIR" <<'PY'
 import json, pathlib, sys
@@ -218,12 +340,15 @@ for f in sorted(pathlib.Path(sys.argv[1]).glob("*.json")):
         j = json.loads(f.read_text())
     except Exception:
         continue
-    s = find(j, "risk_score")
-    rows.append((f.stem, s if isinstance(s, (int, float)) else -1, find(j, "recommendation") or ""))
+    ra = j.get("risk_assessment") or {}
+    s = ra.get("score")
+    rows.append((f.stem,
+                 s if isinstance(s, (int, float)) else -1,
+                 ra.get("recommendation") or find(j, "recommendation") or ""))
 rows.sort(key=lambda r: -r[1])
-print(f"{'score':>5}  {'skill':<36}verdict")
+print(f"{'score':>5}  {'skill':<40}verdict")
 for n, s, r in rows:
-    print(f"{s:>5}  {n:<36}{r}")
+    print(f"{s:>5}  {n:<40}{r}")
 print(f"\n共 {len(rows)} 个,JSON 报告在 {sys.argv[1]}")
 PY
 
