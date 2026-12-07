@@ -161,8 +161,12 @@ EOF
   ls -1 "$BACKUP_ROOT" 2>/dev/null | sed 's/^/  /'
 
   # --- 脚本自拷贝一份到备份根,脱离仓库也能跑(失败不要掐断后面的定时安装)---
+  # ⚠️ 定时任务跑的就是 $BACKUP_ROOT/backup-claude-config.sh 自己 → 别 cp 自己
+  #    (否则 cp 报 "are identical (not copied)",还会打一条误导性的警告)
   mkdir -p "$BACKUP_ROOT"
-  cp "$0" "$BACKUP_ROOT/backup-claude-config.sh" || echo "  ! 自拷贝失败(定时任务可能指不到)"
+  if [ "$SELF" != "$BACKUP_ROOT/backup-claude-config.sh" ]; then
+    cp "$0" "$BACKUP_ROOT/backup-claude-config.sh" || echo "  ! 自拷贝失败(定时任务可能指不到)"
+  fi
   chmod +x "$BACKUP_ROOT/backup-claude-config.sh" 2>/dev/null || true
 }
 
