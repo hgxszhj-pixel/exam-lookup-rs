@@ -683,10 +683,23 @@ sh .claude/hooks/test-block-destructive.sh
   既是真正会跑的那份代码,也避开慢 clone。
 
 **踩坑(装完之后才暴露的)**:
-1. ⚠️ **整包扫描扫不动**:`skillspector scan <skill_seekers 安装目录>` 对 392 个文件的
-   Python 包跑了 **8 分钟没结束**(每个进程都要 import tree-sitter ×4 / tiktoken /
-   编译 yara 规则)。⇒ **「装前闸门」这一步对大包不实用**,改成「先扫仓库 URL / 单个
-   SKILL.md,整包扫描只当抽查」。超时 = **没有判决**,不等于「安全」。
+1. ⚠️ **整包扫描对 pip 装的 Python 包没有判决价值**。跑完了:**709s,exit=1,
+   100 分 / CRITICAL,364 条 findings** —— 但逐条拆开看,**一条真的都没有**:
+   - **77 条**是「Skill ships Python bytecode (.pyc/.pyo)」—— pip 装任何一个包
+     都会带 77 个 `__pycache__/*.pyc`(包里有 286 个 .py,对应 77 个字节码文件)
+   - **12 条**是 `Sudo/Root Execution` —— 全部落在**打印给用户看的提示字符串**里:
+     `cli/video_setup.py` 的 tesseract 安装命令表、`cli/install_agent.py` 的
+     「Permission denied,Try: sudo mkdir -p … && sudo chown -R $USER …」。
+     包里**没有** `os.setuid` / `setuid()` / `shell=True` 之类的提权代码
+   - **10 条**是 `Cloud Storage Exfiltration` —— `cli/storage/{s3_storage,
+     base_storage}.py` / `cli/adaptors/gemini.py`,**这正是它的功能**
+     (把 skill 包上传到 S3 / GCS / Azure Blob 发布)
+   - **28 条**是 `Credential Access` —— GitHub API token 发请求
+     (`requests.get(url, headers=create_github_headers(self.github_token))`),
+     用于把 skill 发布到仓库
+   ⇒ **结论:「装前闸门」扫仓库 URL / 单个 SKILL.md(模型实际会读的那份)**,
+     **整包扫描只能当抽查**,而且必须先剔掉 `__pycache__`。
+     超时 = **没有判决**,不等于「安全」。
 2. ⚠️ **本机实际有 301 个 skill 目录**(不是 128):`~/.claude/skills` 112 个 +
    `~/.claude/plugins` 189 个(插件 cache 里每个 marketplace 一份)。
    按 SKILL.md 内容去重后 **203 个**。

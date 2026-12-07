@@ -127,6 +127,16 @@ skillspector scan <target> --no-llm -f markdown
 - 文档里的示例命令会被当成 payload → 手工复核
 - `allowed-tools: Bash` 不等于危险 → 看它到底限制了什么、脚本干什么
 - 提到 `curl` / `rm` 不等于恶意 → 看有没有把**外部内容**喂给 shell
+- **扫 pip 装的 Python 包整目录** → 一堆「Concealed Executable Artifact」/
+  「ships Python bytecode (.pyc)」:每个 pip 包都带 `__pycache__/*.pyc`
+  (实测:286 个 .py → 77 条 finding)。**先把 `__pycache__` 剔掉**,
+  再看剩下命中在哪
+- skill/脚本里出现 `sudo apt install …` → 「Sudo/Root Execution」;
+  **分清是「打印给用户的建议字符串」还是有真的提权代码**
+  (grep `os.setuid` / `setuid(` / `shell=True`)
+- 文档里的 `upload_file(...)` → 「Cloud Storage Exfiltration」;
+  如果那正是工具的**功能**(发布到 S3/GCS),那是设计,不是泄露
+- 「Anti-Refusal Statement」命中 `**Do not judge now**` 这类元指令 → 误报
 
 ## 装完之后
 
