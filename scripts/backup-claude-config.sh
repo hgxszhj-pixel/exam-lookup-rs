@@ -67,6 +67,9 @@ do_backup() {
   copy "$HOME/.claude/hooks"                    "claude/hooks"
   copy "$HOME/.claude/plugins/known_marketplaces.json" "claude/plugins/known_marketplaces.json"
   copy "$HOME/.claude/plugins/config.json"      "claude/plugins/config.json"
+  # 已装插件的登记册(装了什么、什么版本、装在哪)—— settings.json 的 enabledPlugins
+  # 只说「启用」,这里说的是「装着」
+  copy "$HOME/.claude/plugins/installed_plugins.json" "claude/plugins/installed_plugins.json"
   # 本地路径注册的 marketplace(不自动更新,丢了得重下)
   copy "$HOME/.claude/plugins/marketplaces"     "claude/plugins/marketplaces"
   copy "$HOME/.config/ponytail/config.json"     "config/ponytail/config.json"

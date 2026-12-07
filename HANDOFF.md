@@ -799,10 +799,15 @@ MCP 工具 schema **本来就是延迟加载**的,那 3 个逆向 server 的常�
 **保留**:最近 **12 份**(不是 12 个月 —— 按时间戳命名后一个月内可有多份)
 
 **备份内容**:`settings.json` / `settings.local.json` / 全局 `CLAUDE.md` / `rules/` /
-`skills/` / `agents/` / `commands/` / `plugins/{known_marketplaces.json,marketplaces/}` /
+`skills/` / `agents/` / `commands/` / `hooks/` /
+`plugins/{known_marketplaces.json,installed_plugins.json,marketplaces/}` /
 从 `~/.claude.json` 抽出的 `mcpServers.json` / ponytail 配置 / 本仓库项目级配置。
 **不备份**:`plugins/cache/`(marketplace 克隆,重装即可)、`~/.claude/jobs/`、
 `~/.claude.json` 里的 per-project 历史状态。
+
+> `installed_plugins.json` 是后补的(见第 33 节):`settings.json` 的 `enabledPlugins`
+> 只说「启用」,这个文件说的是「装着」(装了什么、什么版本、装在哪)—— 恢复时靠它知道
+> 要重装哪几个。
 
 **踩坑(5 个,都修了)**:
 1. `cp -R src dst` 在 dst 已存在时**把 src 套进 dst**(`skills/skills/…`)→ 改成
@@ -1311,9 +1316,32 @@ python3 scripts/pin-npx-versions.py --apply    # 钉死
 它把 `npx skills@1.10.1` 里的版本号丢掉了再判「没钉」(`code_snippet: null`,
 `surface: instructions`,位置永远报 SKILL.md:1)⇒ 文本已经钉死了也消不掉,别再折腾。
 
+### 33. 备份的两个洞 + ui-ux-pro-max marketplace 挪出临时目录
+
+跑备份时顺手查了「备份到底能不能还原」,发现两个洞:
+
+1. **`installed_plugins.json` 没被备份** ⇒ 补上了(5.3KB,免费)。
+   `settings.json` 的 `enabledPlugins` 只说「启用」,这个文件说的是「装着」。
+2. **`ui-ux-pro-max-skill` marketplace 指向临时 job 目录** ⇒ 已修。
+   它是本机唯一一个用「本地路径」注册的 marketplace,
+   路径是 `~/.claude/jobs/<job-id>/tmp/mp/ui-ux-pro-max-skill-main` ——
+   **job 一结束目录就被清掉,marketplace 指向空气**。
+   `claude plugin list` 的 "Read from:" 就是那个临时路径。
+
+   修法(和 `scripts/setup-agent-env.sh` 第 6 步同一个思路):插件本体在
+   `plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.15.0` 里是完整的持久副本
+   (带 `.claude-plugin/marketplace.json`)⇒ 复制到
+   `plugins/marketplaces/ui-ux-pro-max-skill`,再把 `known_marketplaces.json` 指过去。
+   改完 `claude plugin list` 的 "Read from:" 已经是持久路径,
+   **7 个 marketplace 的 installLocation 现在全部指向真实目录**,
+   备份也终于把它收进去了(快照 160M → **184M**)。
+
+   ⚠️ **没跑整个 `setup-agent-env.sh`** —— 它第 1 步会把 ponytail 默认模式设成 `off`,
+   而本会话是**特意开着 ponytail full** 的。要改 ponytail 默认值请自己决定。
+
 ## 下次会话候选
 
-0. **本会话(2026-12-07 下午)新增的四件事**:
+0. **本会话(2026-12-07 下午)新增的五件事**:
    - `~/.claude/skills/aitmpl/`(新 skill:2,122 个组件的本地索引 + 搜索 + 安装器)
      + **aitmpl MCP server 已连**(user scope)。以后要装 Claude Code 组件先查它。
    - **本机 `npx` 调用全部钉版本**(见第 29 节 ②)。⚠️ **skill 被更新后要重钉** ——
@@ -1326,6 +1354,8 @@ python3 scripts/pin-npx-versions.py --apply    # 钉死
    - **`mission-control` mod 已装**(第 31 节):`/mission` 看 agent 活地图 + 代码图,
      本机已经装了 8 个 `claude-code-mods` 的 mod。⚠️ 要 **新会话**才加载得出来。
    - 每月配置备份已上线(launchd,每月 1 日 03:17),已在 `launchctl kickstart` 下实跑验证。
+   - **备份补了 `installed_plugins.json`;ui-ux-pro-max marketplace 挪出临时 job 目录**
+     (第 33 节)⇒ 7 个 marketplace 的路径现在全是持久的,备份也收得全。
 1. **合回 main**(本会话产出全在 `worktree-init-claude-md` 分支,14+1 个提交):
    ```bash
    cd /Users/hgxszhj/develop_software/exam-lookup-rs
@@ -1346,6 +1376,9 @@ python3 scripts/pin-npx-versions.py --apply    # 钉死
    ui-ux-pro-max marketplace 从临时 job 目录挪到 `~/.claude/plugins/marketplaces/`
    (默认 `"fresh"` 会从 origin 的默认分支拉,本机 origin/HEAD 指向 `audit-fix-2026-10-12`
    而不是 `main` —— 这就是本会话一开始踩的坑)。脚本幂等,会备份 `settings.json`。
+   ⚠️ **第 6 步本会话已经手工做掉了**(第 33 节)⇒ 再跑会报 "already at"。
+   ⚠️ **第 1 步会把 ponytail 默认模式设成 `off`** —— 本会话是特意开着 ponytail full 的,
+   要不要改这个默认值你自己定。
 3. **新开一个会话**,跑 `/context`(看上下文构成)+ `/cache-clock`(看缓存行)
    —— 这两条是本轮装的 mod 里最直接能用的。
    ⚠️ **mempalace MCP 的修复也要新会话才生效**:`~/.mcp.json` 已把 command 从
@@ -1367,11 +1400,10 @@ python3 scripts/pin-npx-versions.py --apply    # 钉死
 7. **ponytail 默认模式设 `off`**(脚本第 1 步)—— 不设的话它每个 session 都往上下文里
    注入一份跟全局 AGENTS.md 重复的英文规则集;另外它会主动让 Claude 去改 `settings.json`
    加 statusLine 徽章,**跟 cache-clock 抢同一个槽位** → 让 cache-clock 占位
-8. **ui-ux-pro-max marketplace 的路径是临时的** —— 它当初是用「本地路径」方式装的,路径指向
-   `~/.claude/jobs/<job-id>/tmp/mp/ui-ux-pro-max-skill-main`,**job 一结束目录就被清掉**,
-   `claude plugin list` 的 "Read from:" 会指向空气。脚本第 6 步会把它挪到
-   `~/.claude/plugins/marketplaces/ui-ux-pro-max-skill`(内容从持久的 plugins/cache 复制)。
-   跑完脚本后用 `claude plugin list` 确认 "Read from:" 已变成新路径。
+8. ~~**ui-ux-pro-max marketplace 的路径是临时的**~~ —— **本会话已修好**(第 33 节):
+   路径已从 `~/.claude/jobs/<job-id>/tmp/mp/…` 挪到
+   `~/.claude/plugins/marketplaces/ui-ux-pro-max-skill`,`claude plugin list` 的
+   "Read from:" 已经是持久路径,备份也收得进去了。
    想让它能自更新,得改成 GitHub marketplace(`nextlevelbuilder/ui-ux-pro-max-skill`),
    但那个仓库 24MB,之前整仓 clone 超时过 —— 先用本地副本,别在这上面耗时间。
 9. **跑一次 skill 供应链脚本**(本会话新增,⚠️ 未执行):
