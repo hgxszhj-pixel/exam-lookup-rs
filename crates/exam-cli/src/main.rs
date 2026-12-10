@@ -26,7 +26,7 @@ struct Cli {
     cmd: Cmd,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 enum Cmd {
     /// 列出已注册的 source。
     Sources,
@@ -436,4 +436,106 @@ fn run_scheduler(cache: &Path, data_root: &Path, seconds: u64) -> Result<()> {
     let outcomes = sched.run_loop_for(data_root, std::time::Duration::from_secs(seconds), stop);
     println!("run 完成:{} 次 tick outcome", outcomes.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! exam-cli 首批单测(此前零覆盖):clap 配置自检 + 子命令默认值 +
+    //! `resolve_data_root` 三条路径(缺 flag / 目录存在 / 目录不存在)。
+    use super::*;
+    use clap::CommandFactory;
+
+    /// clap 配置自检:参数定义矛盾(重复 id、无效 default 等)在此暴露。
+    #[test]
+    fn cli_config_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    /// search 子命令:位置参数 + limit 默认 16 + db 默认 questions.db。
+    #[test]
+    fn search_parses_with_defaults() {
+        let cli = Cli::try_parse_from(["exam-cli", "search", "TCP三次握手"]).expect("parse");
+        match cli.cmd {
+            Cmd::Search {
+                db,
+                query,
+                bank,
+                limit,
+                json,
+            } => {
+                assert_eq!(query, "TCP三次握手");
+                assert_eq!(limit, 16, "limit 默认 16");
+                assert_eq!(db, PathBuf::from("questions.db"), "db 默认 questions.db");
+                assert!(bank.is_none());
+                assert!(!json);
+            }
+            other => panic!("应解析为 Search,实际 {other:?}"),
+        }
+    }
+
+    /// index / run 子命令的默认值 + --data-root 全局 flag 位置无关。
+    #[test]
+    fn index_and_run_defaults_and_global_data_root() {
+        let cli =
+            Cli::try_parse_from(["exam-cli", "--data-root", "/tmp/x", "index"]).expect("parse");
+        assert_eq!(
+            cli.data_root,
+            Some(PathBuf::from("/tmp/x")),
+            "global --data-root 在子命令前也应生效"
+        );
+        match cli.cmd {
+            Cmd::Index { out, rebuild } => {
+                assert_eq!(out, PathBuf::from("questions.db"));
+                assert!(!rebuild);
+            }
+            other => panic!("应解析为 Index,实际 {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["exam-cli", "run", "--seconds", "3"]).expect("parse");
+        match cli.cmd {
+            Cmd::Run { cache, seconds } => {
+                assert_eq!(cache, PathBuf::from("cache.db"));
+                assert_eq!(seconds, 3);
+            }
+            other => panic!("应解析为 Run,实际 {other:?}"),
+        }
+    }
+
+    /// resolve_data_root:缺 --data-root → Err 且点名子命令。
+    #[test]
+    fn resolve_data_root_requires_flag() {
+        let err = resolve_data_root(&None, "load").expect_err("必须 Err");
+        assert!(
+            err.to_string().contains("required for `load`"),
+            "错误信息必须点名子命令,实际:{err}"
+        );
+    }
+
+    /// resolve_data_root:目录存在 → Ok 绝对路径。
+    #[test]
+    fn resolve_data_root_canonicalizes_existing_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let resolved =
+            resolve_data_root(&Some(dir.path().to_path_buf()), "index").expect("目录存在应 Ok");
+        assert!(
+            resolved.is_absolute(),
+            "应返回绝对路径,实际:{}",
+            resolved.display()
+        );
+    }
+
+    /// resolve_data_root:目录不存在 → Err 且含「不可访问」。
+    #[test]
+    fn resolve_data_root_fails_on_missing_dir() {
+        let bogus = std::env::temp_dir().join(format!(
+            "exam-cli-test-missing-{}-{}",
+            std::process::id(),
+            "no_such_dir"
+        ));
+        let err = resolve_data_root(&Some(bogus), "tick").expect_err("必须 Err");
+        assert!(
+            err.to_string().contains("不可访问"),
+            "错误信息必须含「不可访问」,实际:{err}"
+        );
+    }
 }
