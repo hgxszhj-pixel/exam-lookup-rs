@@ -321,12 +321,30 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 3. `docs/platform-training-docs.{md,json}` 单独一次提交 rescue —— 合并前后都安全
    (分支不含这两个路径,merge 不会覆盖;untracked 也不挡 merge)。建议合并完再做。
 
+## 2026-12-10 合并落地(PR #2 → main)
+
+**main**:`c06aca2` → `0034523`(merge)→ `77e211d`(rescue)。GitHub API 实证 **PR #2 state=closed, merged=true**(2026-12-10T11:53Z)。
+
+- **CI workflow commit 拆分绕过**:原 `f4735c7` 含 `ci.yml`(97 行,被 workflow scope 拒)+ `rust-toolchain.toml`(可推)→ reset 后拆成 `3a457da`(仅 toolchain 锁,已推)。`ci.yml` 内容留在 worktree `.github/workflows/ci.yml`(**untracked,未入库**)。
+- **主 checkout 28 个脏文件**:弃用 `git checkout -- .`,改 `git stash push -m "main-checkout fmt rerun ..."`(可恢复;stash 内含 fmt 重排 26 个 .rs + Cargo.lock 漂移 + 旧 HANDOFF,全部零语义/已被分支版本替换)。
+- **rescue**:`docs/platform-training-docs.{md,json}` 以 `77e211d` 首次入库。
+- **合并前验证**(main merge 后实测):cargo test --workspace **173 passed**(engine 150 / app 23),clippy `-D warnings` exit 0,fmt --check exit 0,`git ls-files .github` = 0。
+
+### 剩余唯一阻塞:ci.yml 入库
+
+树里只要含 `.github/workflows/*.yml`,push 就被 OAuth token(缺 `workflow` scope)拒。需人工浏览器授权(本机 gh 未登录,先 login):
+
+```bash
+gh auth login -h github.com        # 浏览器流程
+gh auth refresh -h github.com -s workflow
+```
+
+完成后:在 worktree(`.claude/worktrees/audit-fix-2026-11-04`)`git add .github && git commit && git push`,再在 main 同步该 commit(或直接在 main 提交同一文件)。提交信息沿用原文:见 `backup/pre-handoff-fix` 分支的 `d208afa`。
+
 ## 下次会话候选
 
-- **合并本轮**:branch `worktree-audit-fix-2026-11-04` → main(**PR #2**,https://github.com/hgxszhj-pixel/exam-lookup-rs/pull/2)。
-  合并前先解掉 CI workflow commit 的 token 阻塞:`gh auth refresh -h github.com -s workflow` → `git push`。
-- **主 checkout 的 28 个脏文件**:合并前在主 checkout `git checkout -- .` 丢掉(不丢 merge 会被拒),
-  `docs/platform-training-docs.{md,json}` 单独提交救回来。详见「主 checkout 未提交改动」。
+- ~~合并本轮 PR #2~~ ✅ 2026-12-10 已合(见上节;唯 ci.yml 待 scope 修复后入库)。
+- ~~主 checkout 28 个脏文件~~ ✅ 2026-12-10 已处置(stash 而非丢弃;untracked 两文档已 rescue 入库)。
 - **R-004 决策未落地**:若仍要精确锁 `dioxus =0.7.9`,改 `crates/exam-app/Cargo.toml` 的 caret 为 `=0.7.9`(当前实解 0.7.10,代码在其上编译/测试全绿)。
 - **未修的小项**(本轮记录,均不影响正确性):重建期间顶部 DB 徽章显示旧题数(`ui/shell.rs:12` 每次渲染取快照 vs `rebuild_index` 先置 `Unloaded`)。
 - **门禁仍未全覆盖**:parity 门禁需外部 Python 仓库,进不了 CI;`exam-cli` 仍**零单测**。
