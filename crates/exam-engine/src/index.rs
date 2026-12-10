@@ -28,7 +28,10 @@ use crate::types::QuestionType;
 /// 迁移入口:`IndexBuilder::init_schema`。判定依据是**实际表结构**而不是版本号 ——
 /// Python 侧 `kb_db.py::ensure_schema` 踩过这个坑(「旧脚本会把 user_version 写成 2,
 /// 而 questions 表并不存在,纯按版本号就会漏建」)。
-const SCHEMA_VERSION: i32 = 3;
+/// schema 版本 4(PRD 2026-12-10 blank 题型入库):`q` 增加 `answer_parts`
+/// (JSON 数组,填空题分空答案,逐空判分与错题本逐空明细都吃它)。
+/// `answerText` 是顿号拼接的展示串,拆不回分空(答案内容本身可能含顿号)。
+const SCHEMA_VERSION: i32 = 4;
 
 /// `q` 表 —— 主键 `(src, id)`。
 ///
@@ -46,6 +49,7 @@ CREATE TABLE IF NOT EXISTS q (
     nqstem      TEXT,
     answer      TEXT,
     answerText  TEXT,
+    answer_parts TEXT,
     analysis    TEXT,
     src         TEXT NOT NULL,
     chapter     TEXT,
@@ -63,6 +67,7 @@ CREATE TABLE IF NOT EXISTS q_migrate (
     nqstem      TEXT,
     answer      TEXT,
     answerText  TEXT,
+    answer_parts TEXT,
     analysis    TEXT,
     src         TEXT NOT NULL,
     chapter     TEXT,
@@ -164,6 +169,9 @@ impl IndexBuilder {
             .map_err(|e| EngineError::other(format!("begin tx: {e}")))?;
         tx.execute(CREATE_Q, [])
             .map_err(|e| EngineError::other(format!("create q: {e}")))?;
+        // schema v4:存量库((src,id) 主键已满足、不走 q_migrate 路径)补
+        // `answer_parts` 列 —— CREATE TABLE IF NOT EXISTS 不会给老表加列。
+        ensure_q_answer_parts(&tx)?;
         tx.execute(CREATE_IDX_NQ, [])
             .map_err(|e| EngineError::other(format!("idx_nq: {e}")))?;
         tx.execute(CREATE_IDX_NQSTEM, [])
@@ -429,6 +437,9 @@ fn insert_load_result(
         let analysis = q.analysis.clone().unwrap_or_default();
         let chapter = q.topic.clone().unwrap_or_default();
         let qtype = q.qtype.as_str();
+        // schema v4:分空答案 JSON 数组(填空题逐空判分 / 错题本逐空明细的数据源)
+        let answer_parts = serde_json::to_string(&q.answer_text)
+            .map_err(|e| EngineError::other(format!("serialize answer_parts: {e}")))?;
 
         // 写入 `q`:用 **upsert** 而不是 `INSERT OR REPLACE`。
         // `INSERT OR REPLACE` = 删旧行 + 插新行 → rowid 会变 → `q_fts.rowid` 映射就断了。
@@ -441,13 +452,13 @@ fn insert_load_result(
         // 它让 SQLite 每行多走一条「物化输出行」的路。
         // 代价不划算 —— rowid 用一次主键索引 SELECT 拿回来,几乎免费(实测 +2 ms/400 行)。
         let q_insert = tx.execute(
-            "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, analysis, src, chapter) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO q(id, num, type, question, nq, nqstem, answer, answerText, answer_parts, analysis, src, chapter) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(src, id) DO UPDATE SET \
                 num = excluded.num, type = excluded.type, question = excluded.question, \
                 nq = excluded.nq, nqstem = excluded.nqstem, answer = excluded.answer, \
-                answerText = excluded.answerText, analysis = excluded.analysis, \
-                chapter = excluded.chapter",
+                answerText = excluded.answerText, answer_parts = excluded.answer_parts, \
+                analysis = excluded.analysis, chapter = excluded.chapter",
             params![
                 q.id.as_str(),
                 q.number.map(|n| n as i64),
@@ -457,6 +468,7 @@ fn insert_load_result(
                 nqstem,
                 answer,
                 answer_text,
+                answer_parts,
                 analysis,
                 src,
                 chapter,
@@ -573,6 +585,20 @@ fn primary_key_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
 fn pk_is(conn: &Connection, table: &str, expected: &[&str]) -> Result<bool> {
     let pk = primary_key_columns(conn, table)?;
     Ok(pk.len() == expected.len() && pk.iter().zip(expected).all(|(a, b)| a == b))
+}
+
+/// schema v4:存量 `q` 表补 `answer_parts` 列(幂等)。
+///
+/// `(src,id)` 主键的库不满足 `needs_migration`(主键已是新结构),
+/// 但 `CREATE TABLE IF NOT EXISTS` 不会给老表加列 —— 必须在这里显式补。
+fn ensure_q_answer_parts(tx: &Transaction<'_>) -> Result<()> {
+    if has_column(tx, "q", "answer_parts")? {
+        return Ok(());
+    }
+    tx.execute_batch("ALTER TABLE q ADD COLUMN answer_parts TEXT")
+        .map_err(|e| EngineError::other(format!("add q.answer_parts: {e}")))?;
+    tracing::info!("q 表补列 answer_parts(schema v4)");
+    Ok(())
 }
 
 /// 表是否含某列。
@@ -1603,6 +1629,43 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(user_version, SCHEMA_VERSION as i64, "迁移后版本号要写回");
+    }
+
+    /// schema v4:`(src,id)` 主键已满足、但缺 `answer_parts` 列的存量库
+    /// 不走 q_migrate 迁移路径 —— init_schema 必须幂等补列。
+    #[test]
+    fn init_schema_adds_answer_parts_to_current_pk_table() {
+        let dir = small_tempdir();
+        let db_path = dir.path().join("v3.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            // schema v3 形态:主键已是 (src, id),但没有 answer_parts
+            conn.execute_batch(
+                "CREATE TABLE q (id TEXT NOT NULL, num INTEGER, type TEXT, question TEXT,
+                    nq TEXT, nqstem TEXT, answer TEXT, answerText TEXT, analysis TEXT,
+                    src TEXT NOT NULL, chapter TEXT, PRIMARY KEY (src, id));
+                 INSERT INTO q(id, type, question, answerText, src)
+                    VALUES ('b-1', 'blank', '题干____', '20kg', 'b');
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let b = IndexBuilder::open(&db_path).unwrap();
+        b.init_schema().expect("init must succeed");
+        let conn = b.connection();
+        assert!(
+            has_column(conn, "q", "answer_parts").unwrap(),
+            "存量库必须补上 answer_parts 列"
+        );
+        let user_version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_version, SCHEMA_VERSION as i64);
+        // 旧数据行保留(补列不改数据,answer_parts 为 NULL,下次 rebuild 回填)
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "补列迁移不能丢行");
     }
 
     /// `nqstem` 精确命中是搜索的第一步 —— 必须走索引,不能全表扫描。
