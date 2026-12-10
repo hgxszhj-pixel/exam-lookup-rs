@@ -347,7 +347,7 @@ gh auth refresh -h github.com -s workflow
 - ~~主 checkout 28 个脏文件~~ ✅ 2026-12-10 已处置(stash 而非丢弃;untracked 两文档已 rescue 入库)。
 - **R-004 决策未落地**:若仍要精确锁 `dioxus =0.7.9`,改 `crates/exam-app/Cargo.toml` 的 caret 为 `=0.7.9`(当前实解 0.7.10,代码在其上编译/测试全绿)。
 - **未修的小项**(本轮记录,均不影响正确性):~~重建期间顶部 DB 徽章显示旧题数~~ ✅ 2026-12-10 已修 —— 新增 `DbStatus::Rebuilding` 状态 + Shell 250ms 轮询刷新(后台线程写的 RwLock 无法触发重渲染),失败路径统一落 `Error`(修复前卡在 Unloaded);tests 173→177。
-- **门禁仍未全覆盖**:parity 门禁需外部 Python 仓库,进不了 CI;`exam-cli` 仍**零单测**。
+- **门禁仍未全覆盖**:parity 门禁需外部 Python 仓库,进不了 CI;~~`exam-cli` 仍**零单测**~~ ✅ 2026-12-10 首批 6 个单测落地(clap `debug_assert` 配置自检、search/index/run 默认值、全局 `--data-root`、`resolve_data_root` 三路径);tests 177→183。
 
 ## 验收命令
 
