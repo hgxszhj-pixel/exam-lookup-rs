@@ -1668,6 +1668,42 @@ mod tests {
         assert_eq!(n, 1, "补列迁移不能丢行");
     }
 
+    /// schema v4:真实设备库(2026-12-10 实测)是「user_version=5 + 多余 `options` 列 +
+    /// `(src,id)` 主键 + 无 answer_parts」的中间形态 —— 未知列与更高版本号
+    /// 都不能阻止补列,补列也不能动未知列。
+    #[test]
+    fn init_schema_adds_answer_parts_to_intermediate_real_world_shape() {
+        let dir = small_tempdir();
+        let db_path = dir.path().join("device-like.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE q (id TEXT NOT NULL, num INTEGER, type TEXT, question TEXT,
+                    nq TEXT, nqstem TEXT, answer TEXT, answerText TEXT, analysis TEXT,
+                    src TEXT NOT NULL, chapter TEXT, options TEXT, PRIMARY KEY (src, id));
+                 INSERT INTO q(id, type, question, answerText, src, options)
+                    VALUES ('b-1', 'blank', '题干____', '20kg', 'b', '[]');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+        let b = IndexBuilder::open(&db_path).unwrap();
+        b.init_schema().expect("init must succeed");
+        let conn = b.connection();
+        assert!(
+            has_column(conn, "q", "answer_parts").unwrap(),
+            "中间形态库必须补上 answer_parts"
+        );
+        assert!(
+            has_column(conn, "q", "options").unwrap(),
+            "补列不能动设备库的未知列"
+        );
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
     /// `nqstem` 精确命中是搜索的第一步 —— 必须走索引,不能全表扫描。
     #[test]
     fn nqstem_lookup_uses_index() {

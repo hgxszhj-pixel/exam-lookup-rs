@@ -3,8 +3,8 @@ title: blank(填空)题型入库 PRD
 type: prd
 version: V1.0
 date: 2026-12-10
-status: draft
-summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归一化精确判分,多空逐空判全对才对,复用现有 QType 架构。
+status: development_done
+summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归一化精确判分,多空逐空判全对才对,复用现有 QType 架构。Rust 端开发完成(engine + Practice),status 转 ready 前置条件见待确认项。
 ---
 
 # blank(填空)题型入库 PRD
