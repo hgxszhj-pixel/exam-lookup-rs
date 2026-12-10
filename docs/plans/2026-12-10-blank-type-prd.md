@@ -27,7 +27,7 @@ summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归�
 ### 1.3 本期范围与约束
 
 - 硬约束:不改变现有 single/multiple/ordered 任何行为;存量 183 个测试保持全绿
-- Non-goals(本期不做):模糊/近义词判分;自动挖空出题;图片型填空;Python 端 UI 改版(仅保证查题链可用)
+- Non-goals(本期不做):模糊/近义词判分;自动挖空出题;图片型填空;Python 端 UI 改版(查题链/刷题页 Python 端**已实现**,本期零改动,见 exam-lookup-ops skill「题型建模」)
 
 ## 2. 功能与交互规则
 
@@ -41,8 +41,10 @@ summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归�
 ### 2.2 默认值、条件与优先级
 
 - 单空题答案为单字符串;多空题为字符串数组,顺序即判分顺序
+- **同义写法用 `/` 分隔**(Python 同口径):标准答案 `核心密钥/主密钥` 任一写法判对
+- 已知限制(Python 同口径,两端一致不单方面修):答案内容含 `/` 会与分隔符碰撞
 - 归一化链固定为:trim → 全角转半角 → 英文转小写 → 连续空白折叠为单空格
-- 错题本记录:用户原文(原样展示)、归一化后文本、逐空对错布尔数组
+- 错题本记录:逐空对错标记 + 用户每空原文(如 `空1✓ 空2✗ | 答:甲/丙`)
 
 ### 2.3 异常与边界
 
@@ -50,16 +52,15 @@ summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归�
 |---|---|
 | `"type": "blank"` 但答案字段缺失/为空串 | 解析器计入 `errors`,跳过该题,错误信息含 bank 文件名与题号 |
 | 用户提交空答案 | 该空判错,不报错,可继续提交其他空 |
-| 答案长度超过 200 字符 | 截断为前 200 字符参与判分,界面提示「仅前 200 字符参与判分」 |
 
 ## 3. 交付与验收
 
 ### 3.1 实现点
 
-- exam-engine:parse.rs(blank 分支)+ 判分函数(独立可测)
-- exam-app:Practice blank 组件(输入框按空数渲染)、Ask 展示分支
-- Python 端:qbank 解析与查题链同步支持
-- scripts/parity_check.py:blank 计入分母
+- exam-engine:parse/types(blank 映射 + Fill→"blank" 序列化口径)+ `blank` 判分模块 + `q.answer_parts` 新列(schema v4,存量库幂等补列)
+- exam-app:Practice blank 模式(按空数渲染输入框、逐空判分、错题本逐空明细)
+- Python 端:**已实现**(零改动)
+- scripts/parity_check.py:题目级比较天然把 blank 计入分母,无需改动
 
 ### 3.2 验收标准
 
@@ -74,3 +75,10 @@ summary: exam-lookup 两端(Python/Rust)新增 blank 题型全链路支持,归�
 ## 4. 待确认项
 
 - 归一化宽容度 Q1 已按推荐项 1A 落定;若实际考试判分更严(如英文必须区分大小写),AC-2 需回调 —— 需要一次真实判分标准核对后把 status 从 draft 转 ready。
+- **AC-6 真实数据 parity 暂缓**:Python 仓库 `~/x_videos-dowloads/exam-lookup` 已不在本机(2026-12-10 发现,与 video-doc 同款搬移),parity 门禁跑不了;当前激活 banks 本就无 blank 题(parked),`as_str` 口径改动由单测覆盖。仓库回归本机后必须补跑一次真实数据 parity。
+
+## 实施记录(2026-12-10)
+
+- engine `e4edb69`:blank 映射/判分/AC-4 跳过,tests 150→163
+- engine + app(schema v4 `answer_parts` 列、Practice blank 模式、错题本逐空明细),tests→198(164/28/6)
+- Ask 页零改动:SearchHit 走 answerText 展示串,blank 天然可用

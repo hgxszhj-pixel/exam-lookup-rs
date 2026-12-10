@@ -321,7 +321,14 @@ main HEAD 干净检出跑 `cargo fmt --all -- --check` → **exit 1(73 处 diff)
 3. `docs/platform-training-docs.{md,json}` 单独一次提交 rescue —— 合并前后都安全
    (分支不含这两个路径,merge 不会覆盖;untracked 也不挡 merge)。建议合并完再做。
 
-## 2026-12-10 合并落地(PR #2 → main)
+## 2026-12-10 blank(填空)题型入库(PRD:docs/plans/2026-12-10-blank-type-prd.md)
+
+- **engine**:QType 认 `"blank"`;`Fill.as_str()` → `"blank"`(Python 真相源口径,dump/parity/DB type 列);新增 `blank` 判分模块(归一化链 + `/` 同义 + 逐空判分,对齐 Python 端已有实现);blank 缺 answerText → errors+1 跳过(AC-4)
+- **schema v4**:`q.answer_parts`(JSON 数组,分空答案);存量 `(src,id)` 库走 `ensure_q_answer_parts` 幂等补列;**旧 questions.db 重建一次索引后 Practice 才能加载**
+- **app**:Practice blank 模式(逐空输入/逐空判分/空答案判错不报错)+ 错题本逐空明细(`空1✓ 空2✗ | 答:…`)
+- **已知限制(两端同口径)**:答案内容含 `/` 与同义分隔符碰撞(测试钉住 `slash_in_content_is_known_synonym_collision`)
+- tests 183→**198**(engine 164 / app 28 / cli 6),clippy 0,fmt clean
+- **阻塞**:真实数据 parity 暂缓 —— Python 仓库已不在本机(`~/x_videos-dowloads/` 12-10 清空,与 video-doc 同款),仓库回归后补跑;blank 激活(把 `banks/_parked/` 填空库挪回)也等仓库回归,挪回后走 exam-lookup-ops 五步
 
 **main**:`c06aca2` → `0034523`(merge)→ `77e211d`(rescue)。GitHub API 实证 **PR #2 state=closed, merged=true**(2026-12-10T11:53Z)。
 
