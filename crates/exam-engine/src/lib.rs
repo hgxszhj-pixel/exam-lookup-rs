@@ -10,6 +10,7 @@
 //! - 输入:题库 JSON + 答案 JSON + 问答材料 JSON(原 Python `exam-lookup` 项目)
 //! - 输出:`Vec<Question>` / `Vec<CardItem>` / SQLite 索引(后续 Phase)
 
+pub mod blank;
 pub mod cache;
 pub mod error;
 pub mod index;
@@ -21,6 +22,7 @@ pub mod source;
 pub mod types;
 pub mod watcher;
 
+pub use blank::{all_correct, blank_is_correct, grade_blanks, normalize_answer};
 pub use cache::{compute_status, now_secs, should_refresh, CacheEntry, CacheStatus, CacheStore};
 pub use error::{EngineError, Result};
 pub use index::{build_with_source, open_readonly, BuildStats, IndexBuilder};

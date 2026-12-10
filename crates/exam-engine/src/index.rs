@@ -17,6 +17,7 @@ use rusqlite::{params, Connection, OpenFlags, Transaction};
 use crate::error::{EngineError, Result};
 use crate::parse::{cjk_expand, join_answer_text, norm, stem_of};
 use crate::source::{all_sources, LoadIssue, LoadResult, Source};
+use crate::types::QuestionType;
 
 /// 当前 schema 版本。
 ///
@@ -409,6 +410,18 @@ fn insert_load_result(
 ) -> Result<()> {
     let src = r.bank_id.as_str();
     for q in &r.questions {
+        // AC-4(PRD 2026-12-10 blank 题型入库):填空题答案字段缺失/为空串 →
+        // 计入 errors、跳过该题,不进索引(与现有行级失败同一条「跳过不中止」路径)。
+        // 题号经 tracing 带 id,bank 名即 `src`。
+        if q.qtype == QuestionType::Fill && q.answer_text.is_empty() {
+            *err_counter += 1;
+            tracing::warn!(
+                src = %src,
+                id = %q.id.as_str(),
+                "blank 题缺 answerText — 跳过该题,不计入题数"
+            );
+            continue;
+        }
         let nq = norm(&q.stem);
         let nqstem = norm(&stem_of(&q.stem));
         let answer = q.answer_keys.join("/");
@@ -1047,6 +1060,55 @@ mod tests {
         assert_eq!(answer, "A");
         assert!(nq.contains("题干"));
         assert!(nq.contains("选项一"));
+    }
+
+    #[test]
+    fn build_skips_blank_question_without_answer_text() {
+        // AC-4(PRD 2026-12-10):blank 题缺 answerText → errors 计数 +1、跳过不入库;
+        // 正常 blank 题不受影响,题数不包含被跳过的。
+        let dir = small_tempdir();
+        let banks = dir.path().join("banks");
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::write(
+            banks.join("blanks.json"),
+            r#"{
+                "meta": { "title": "填空" },
+                "questions": [
+                    {
+                        "id": "ok-1", "type": "blank",
+                        "question": "随身携带工具的总重量不准超过____。",
+                        "options": [], "answerKeys": [],
+                        "answerText": ["20Kg"]
+                    },
+                    {
+                        "id": "bad-1", "type": "blank",
+                        "question": "缺答案的填空题____。",
+                        "options": [], "answerKeys": [],
+                        "answerText": []
+                    },
+                    {
+                        "id": "bad-2", "type": "blank",
+                        "question": "答案字段缺失的填空题____。",
+                        "options": [], "answerKeys": []
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        let stats = build_with_source(&mut conn, &JsonBanksSource, dir.path()).unwrap();
+        assert_eq!(stats.questions, 1, "只有正常 blank 题入库");
+        assert_eq!(stats.errors, 2, "两条缺答案 blank 题各计一次 error");
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM q", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let qtype: String = conn
+            .query_row("SELECT type FROM q WHERE id = 'ok-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(qtype, "blank", "DB 的 type 列写 Python 真相源口径");
     }
 
     #[test]

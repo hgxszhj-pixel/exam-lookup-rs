@@ -89,7 +89,8 @@ impl QuestionType {
             "judge" | "boolean" | "true_false" | "true-false" | "判断" | "判断题" => {
                 Self::Judge
             }
-            "fill" | "fill_blank" | "fill-blank" | "填空" | "填空题" => Self::Fill,
+            "fill" | "fill_blank" | "fill-blank" | "blank" | "blank_question" | "填空"
+            | "填空题" => Self::Fill,
             _ => Self::Unknown,
         }
     }
@@ -99,7 +100,10 @@ impl QuestionType {
             Self::Single => "single",
             Self::Multiple => "multiple",
             Self::Judge => "judge",
-            Self::Fill => "fill",
+            // Python 真相源口径:`banks/*.json` 里填空题写 `"type": "blank"`
+            // (exam-lookup-ops skill「题型建模」)。dump/parity 与 DB 的 type 列
+            // 都走这里,必须与 Python 一致,否则 blank 库激活后 parity 直接红。
+            Self::Fill => "blank",
             Self::Unknown => "unknown",
         }
     }
@@ -266,6 +270,8 @@ mod tests {
             QuestionType::from_str_loose("fill-blank"),
             QuestionType::Fill
         );
+        // AC-1:Python 真相源写 `"type": "blank"`,必须映射到 Fill
+        assert_eq!(QuestionType::from_str_loose("blank"), QuestionType::Fill);
         assert_eq!(
             QuestionType::from_str_loose("unknown_type"),
             QuestionType::Unknown

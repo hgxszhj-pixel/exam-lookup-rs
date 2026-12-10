@@ -479,6 +479,50 @@ mod tests {
     }
 
     #[test]
+    fn load_maps_blank_type_to_fill() {
+        // AC-1(PRD 2026-12-10):`"type": "blank"` 必须映射到 QuestionType::Fill,
+        // 多空答案(answerText 数组)原样保留;不再落成 Unknown。
+        let tmp = make_fixture_dir();
+        std::fs::write(
+            tmp.path().join("banks/blank-bank.json"),
+            r#"{
+                "meta": { "title": "填空题库" },
+                "questions": [
+                    {
+                        "id": "BL-1", "type": "blank", "typeLabel": "填空",
+                        "question": "随身携带工具的总重量不准超过____。",
+                        "options": [],
+                        "answerKeys": [],
+                        "answerText": ["20Kg"]
+                    },
+                    {
+                        "id": "BL-2", "type": "blank",
+                        "question": "安全带应系在（）部位。",
+                        "options": [],
+                        "answerKeys": [],
+                        "answerText": ["腰", "牢固构件"]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let outcome = JsonBanksSource.load(tmp.path()).unwrap();
+        assert!(outcome.issues.is_empty());
+        let bank = outcome
+            .results
+            .iter()
+            .find(|r| r.bank_id.as_str() == "blank-bank")
+            .expect("blank bank 应载入");
+        assert_eq!(bank.questions[0].qtype, QuestionType::Fill);
+        assert_eq!(bank.questions[0].answer_text, vec!["20Kg"]);
+        // 多空:answerText 条数即空位数,顺序即判分顺序(Python 同一口径)
+        assert_eq!(bank.questions[1].answer_text, vec!["腰", "牢固构件"]);
+        // 序列化口径与 Python 真相源一致(as_str → "blank",dump/parity 依赖)
+        assert_eq!(bank.questions[0].qtype.as_str(), "blank");
+    }
+
+    #[test]
     fn source_is_registered_in_global_registry() {
         let all = crate::source::all_sources();
         assert!(
