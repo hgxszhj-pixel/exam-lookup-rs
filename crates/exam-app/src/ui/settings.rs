@@ -37,6 +37,9 @@ pub fn SettingsPage() -> Element {
                     DbStatus::Error(e) => rsx! {
                         p { style: "margin:8px 0; color:var(--danger);", "DB 错误:{e}" }
                     },
+                    DbStatus::Rebuilding => rsx! {
+                        p { style: "margin:8px 0; color:var(--accent);", "DB 正在重建索引… 查询暂用旧索引。" }
+                    },
                     DbStatus::Unloaded => rsx! {
                         p { style: "margin:8px 0; color:var(--muted);", "DB 未加载" }
                     },
@@ -291,6 +294,23 @@ mod ssr_tests {
             ..Default::default()
         };
         AppState::bootstrap_from(settings)
+    }
+
+    #[test]
+    fn settings_page_shows_rebuilding_status() {
+        let s = fixture_state(true);
+        // 模拟后台线程已把状态写成 Rebuilding(重建进行中)
+        *s.db_status.write().expect("db_status lock") = DbStatus::Rebuilding;
+        let html = render_with_state(s);
+
+        assert!(
+            html.contains("正在重建"),
+            "Rebuilding 时设置页必须显示'正在重建',实际:{html}"
+        );
+        assert!(
+            !html.contains("DB 已就绪"),
+            "Rebuilding 时不能显示'已就绪'(那会把旧题数当成新索引),实际:{html}"
+        );
     }
 
     #[test]

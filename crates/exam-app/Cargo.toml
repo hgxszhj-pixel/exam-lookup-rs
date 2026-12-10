@@ -25,6 +25,10 @@ serde_json = { workspace = true }
 # P1-4:重建索引搬到后台 OS 线程后,需要一个 async 通道把结果交回 UI 线程更新 signal
 futures-channel = "0.3"
 
+# db_status 是后台线程写的 Arc<RwLock>(signal 不能跨线程触发重渲染),
+# 顶栏徽章靠 tokio 定时器轮询快照变化来刷新。dioxus-desktop 本身就依赖 tokio。
+tokio = { version = "1", features = ["time", "sync"] }
+
 # error
 anyhow = { workspace = true }
 

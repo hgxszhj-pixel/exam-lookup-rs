@@ -9,6 +9,22 @@ use dioxus_router::{use_navigator, use_route};
 pub fn Shell(on_help_toggle: EventHandler<MouseEvent>) -> Element {
     let current = use_route::<Route>();
     let state = use_context::<AppState>();
+
+    // db_status 由后台线程(watcher / manual-rebuild)经 Arc<RwLock> 写,
+    // 写 signal 才能触发重渲染 —— 后台线程做不到。所以用轮询:
+    // 每 250ms 读一次快照,bump `version` → 本组件重渲染 → 重新取快照。
+    // 250ms 内 RwLock::read 极轻,视觉上徽章的"重建中→就绪"切换是即时的。
+    const DB_STATUS_POLL_MS: u64 = 250;
+    let mut version = use_signal(|| 0u64);
+    use_future(move || async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(DB_STATUS_POLL_MS)).await;
+            version.with_mut(|v| *v = v.wrapping_add(1));
+        }
+    });
+
+    // 读取 version 注册依赖:version 变 → 本组件重渲染 → 下方快照取到新值。
+    let _subscribed = version();
     let status = state.db_status_snapshot();
     rsx! {
         header {
@@ -55,6 +71,11 @@ fn DbStatusBadge(status: DbStatus) -> Element {
             "var(--muted)",
             "DB: 未加载".to_string(),
             "尚未尝试加载".to_string(),
+        ),
+        DbStatus::Rebuilding => (
+            "var(--accent)",
+            "DB: 重建中…".to_string(),
+            "索引重建进行中;查询暂用旧索引,完成后自动切换".to_string(),
         ),
         DbStatus::Ready { questions } => (
             "var(--success)",

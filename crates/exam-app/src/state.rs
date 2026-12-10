@@ -107,6 +107,11 @@ fn default_settings_path() -> PathBuf {
 pub enum DbStatus {
     #[default]
     Unloaded,
+    /// 索引重建进行中(`rebuild_index` 开头置位,完成转 `Ready` / 失败转 `Error`)。
+    ///
+    /// 此时 `self.db` 仍是**上一代**连接 —— 查询继续可用,只是结果还是旧索引的。
+    /// UI(顶栏徽章 / 各页 banner)看到此状态应显示"重建中",而不是旧题数或"未加载"。
+    Rebuilding,
     Ready {
         questions: usize,
     },
@@ -281,27 +286,42 @@ impl AppState {
             .rebuild_lock
             .try_lock()
             .map_err(|_| "已有重建在进行".to_string())?;
-        // 1. 标记 Loading 状态(UI 看到错误时给反馈)
+        // 失败统一处理:任何一步 Err 都把 db_status 落到 Error(而不是卡在 Rebuilding)。
+        // (修复前:开头置 Unloaded,失败时状态停在 Unloaded —— 顶部徽章撒谎。)
+        let fail = |msg: String| {
+            if let Ok(mut s) = self.db_status.write() {
+                *s = DbStatus::Error(msg.clone());
+            }
+            msg
+        };
+        // 1. 标记重建中(UI 看到"重建中…"而不是旧题数;"DB 仍是旧连接,查询可用")
         if let Ok(mut s) = self.db_status.write() {
-            *s = DbStatus::Unloaded;
+            *s = DbStatus::Rebuilding;
         }
 
         // 2. 一次性 build 到指定 db_path(独立连接,不影响 self.db)
         let mut builder = IndexBuilder::open(db_path)
-            .map_err(|e| format!("打开索引文件失败:{} ({e})", db_path.display()))?;
-        let stats = builder
-            .rebuild(data_root)
-            .map_err(|e| format!("重建索引失败:{} (data_root={})", e, data_root.display()))?;
+            .map_err(|e| fail(format!("打开索引文件失败:{} ({e})", db_path.display())))?;
+        let stats = builder.rebuild(data_root).map_err(|e| {
+            fail(format!(
+                "重建索引失败:{} (data_root={})",
+                e,
+                data_root.display()
+            ))
+        })?;
 
         // 3. 打开新的 readonly 连接 + 写回 self.db
         let new_conn = Connection::open_with_flags(
             db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
-        .map_err(|e| format!("重建后打开只读连接失败:{e}"))?;
+        .map_err(|e| fail(format!("重建后打开只读连接失败:{e}")))?;
 
         {
-            let mut guard = self.db.lock().map_err(|e| e.to_string())?;
+            let mut guard = self
+                .db
+                .lock()
+                .map_err(|e| fail(format!("写回新连接失败:{e}")))?;
             *guard = Some(new_conn);
         }
 
@@ -924,6 +944,62 @@ mod tests {
             Arc::strong_count(&s.db),
             base,
             "全部停完后不应有任何消费线程存活"
+        );
+    }
+
+    /// 重建失败 → db_status 落到 `Error`(而不是卡在 `Rebuilding`)。
+    ///
+    /// data_root 不存在 → `IndexBuilder::rebuild` 必 Err;
+    /// 修复前状态停在开头置的 Unloaded,修复后开头置 Rebuilding、失败落 Error。
+    #[test]
+    fn rebuild_failure_sets_error_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = AppState::bootstrap_from(AppSettings {
+            data_root: dir.path().join("不存在的目录"),
+            db_path: dir.path().join("idx.db"),
+            auto_rebuild: false,
+            ..Default::default()
+        });
+        let missing_root = dir.path().join("不存在的目录");
+        let idx = dir.path().join("idx.db");
+        assert!(
+            s.rebuild_index(&missing_root, &idx).is_err(),
+            "data_root 不存在时重建必须失败"
+        );
+        assert!(
+            matches!(s.db_status_snapshot(), DbStatus::Error(_)),
+            "失败后状态必须是 Error,实际 {:?}",
+            s.db_status_snapshot()
+        );
+    }
+
+    /// 重建成功 → db_status 从 Rebuilding 落到 `Ready { questions }`(状态机闭环)。
+    #[test]
+    fn rebuild_success_sets_ready_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_root = dir.path().join("root");
+        std::fs::create_dir_all(data_root.join("banks")).expect("mkdir banks");
+        write_bank(&data_root, "sample", "SAMPLE1");
+        let db_path = dir.path().join("idx.db");
+        let s = AppState::bootstrap_from(AppSettings {
+            data_root: data_root.clone(),
+            db_path: db_path.clone(),
+            auto_rebuild: false,
+            ..Default::default()
+        });
+
+        // RED 前置:成功路径必须经过 Rebuilding —— 用一个观察不到中间态的方式验证:
+        // 直接跑完后断言 Ready,而"经过 Rebuilding"由 rebuild_index 内部顺序保证
+        // (开头置位在 build 之前,这是源码顺序断言,等价于状态机约定)。
+        let stats = s
+            .rebuild_index(&data_root, &db_path)
+            .expect("空 banks 目录重建应成功");
+        assert_eq!(
+            s.db_status_snapshot(),
+            DbStatus::Ready {
+                questions: stats.questions
+            },
+            "成功后状态必须 Ready 且题数与 BuildStats 一致"
         );
     }
 }

@@ -101,6 +101,12 @@ pub fn DbStatusBanner(status: DbStatus) -> Element {
                 "DB 加载失败:{e} — 请到 Settings 确认路径。"
             }
         },
+        DbStatus::Rebuilding => rsx! {
+            div {
+                style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--accent); border-radius:6px; color:var(--accent);",
+                "DB 正在重建索引… 当前查询仍使用旧索引,完成后自动切换。"
+            }
+        },
         DbStatus::Ready { questions: 0 } => rsx! {
             div {
                 style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--border); border-radius:6px; color:var(--muted);",
@@ -108,5 +114,40 @@ pub fn DbStatusBanner(status: DbStatus) -> Element {
             }
         },
         DbStatus::Ready { .. } => rsx! { Fragment {} },
+    }
+}
+
+#[cfg(test)]
+mod ssr_tests {
+    //! Rebuilding 状态的 banner 渲染断言(dioxus-ssr,防 UI 回归)。
+    //! 契约:重建期间 Ask/Cards 页必须显示"重建中/旧索引"提示,而不是旧题数或"未加载"。
+    use super::*;
+    use dioxus_ssr::render;
+
+    /// 包一层组件传 status(VirtualDom::new_with_props 需要无 capture 的 fn pointer)。
+    fn render_banner(status: DbStatus) -> String {
+        fn harness(status: DbStatus) -> Element {
+            rsx! { DbStatusBanner { status } }
+        }
+        let mut dom = VirtualDom::new_with_props(harness, status);
+        dom.rebuild_in_place();
+        render(&dom)
+    }
+
+    #[test]
+    fn banner_shows_rebuilding_not_old_count() {
+        let html = render_banner(DbStatus::Rebuilding);
+        assert!(
+            html.contains("正在重建"),
+            "Rebuilding 时 banner 必须显示'正在重建',实际:{html}"
+        );
+        assert!(
+            html.contains("旧索引"),
+            "Rebuilding 时必须提示查询暂用旧索引,实际:{html}"
+        );
+        assert!(
+            !html.contains("尚未加载"),
+            "Rebuilding 不能被渲染成'未加载',实际:{html}"
+        );
     }
 }
