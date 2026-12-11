@@ -64,7 +64,7 @@ pub fn CardsPage() -> Element {
                 p { style: "color:var(--muted);", "无命中(尝试缩短关键词)" }
             }
             if query.read().trim().is_empty() && hits.read().is_empty() {
-                p { style: "color:var(--muted);", "在搜索框输入关键词,匹配 card.title + card.body。" }
+                p { style: "color:var(--muted);", "输入关键词搜索问答材料。" }
             }
             for (i, h) in hits.read().iter().enumerate() {
                 div {

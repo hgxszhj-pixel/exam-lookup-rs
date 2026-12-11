@@ -108,7 +108,6 @@ pub fn HelpBar() -> Element {
                 li { "Esc    清空(Ask)/退出(Practice)" }
                 li { "?      切换本帮助(全局)" }
             }
-            p { style: "margin:0; color:var(--muted); font-size:12px;", "Phase E 简版按钮点击也支持" }
         }
     }
 }

@@ -32,7 +32,7 @@ pub fn SettingsPage() -> Element {
                 match s {
                     DbStatus::Ready { questions } => rsx! {
                         p { style: "margin:8px 0; color:var(--success);",
-                            "DB 已就绪 — {questions} 道题" }
+                            "DB 已就绪,共 {questions} 道题" }
                     },
                     DbStatus::Error(e) => rsx! {
                         p { style: "margin:8px 0; color:var(--danger);", "DB 错误:{e}" }

@@ -98,7 +98,7 @@ pub fn DbStatusBanner(status: DbStatus) -> Element {
         DbStatus::Error(e) => rsx! {
             div {
                 style: "padding:10px 14px; margin-bottom:16px; border:1px solid var(--danger); border-radius:6px; color:var(--danger);",
-                "DB 加载失败:{e} — 请到 Settings 确认路径。"
+                "DB 加载失败:{e}。请到 Settings 确认路径。"
             }
         },
         DbStatus::Rebuilding => rsx! {

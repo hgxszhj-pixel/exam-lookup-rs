@@ -71,7 +71,7 @@ pub fn PracticePage() -> Element {
                                                 Err(e) => {
                                                     let msg = e.to_string();
                                                     last_action.set(Some(if msg.contains("answer_parts") {
-                                                        "查询失败:索引缺 answer_parts 列 —— 请到 Settings 重建索引(schema v4)".into()
+                                                        "查询失败:索引版本过旧,请到 Settings 重建索引".into()
                                                     } else {
                                                         format!("查询失败:{msg}")
                                                     }));
